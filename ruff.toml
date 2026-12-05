@@ -1,0 +1,8 @@
+target-version = "py312"
+
+[lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[lint.per-file-ignores]
+# The integration test sets isolated database configuration before importing the app.
+"backend/tests/test_unified_app.py" = ["E402"]
