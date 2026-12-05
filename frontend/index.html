@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>城市充电桩三维智能选址平台</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <link href="./SuperMap3D/Widgets/widgets.css" rel="stylesheet">
+    <script src="./SuperMap3D/SuperMap3D.js"></script>
+    <script>window.Cesium = window.SuperMap3D;</script>
+    <link rel="stylesheet" href="/style.css?v=20260810-scheme-guide">
+</head>
+<body>
+    <svg class="nav-icon-defs" aria-hidden="true" focusable="false">
+        <defs>
+            <symbol id="nav-icon-database" viewBox="0 0 24 24">
+                <ellipse cx="12" cy="5" rx="8" ry="3"></ellipse>
+                <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"></path>
+                <path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"></path>
+            </symbol>
+            <symbol id="nav-icon-activity" viewBox="0 0 24 24">
+                <path d="M3 12h4l3-8 4 16 3-8h4"></path>
+            </symbol>
+            <symbol id="nav-icon-pin" viewBox="0 0 24 24">
+                <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"></path>
+                <circle cx="12" cy="10" r="2.5"></circle>
+            </symbol>
+            <symbol id="nav-icon-layers" viewBox="0 0 24 24">
+                <path d="m12 2 9 5-9 5-9-5 9-5Z"></path>
+                <path d="m3 12 9 5 9-5"></path>
+                <path d="m3 17 9 5 9-5"></path>
+            </symbol>
+            <symbol id="nav-icon-upload" viewBox="0 0 24 24">
+                <path d="M12 3v12"></path>
+                <path d="m8 7 4-4 4 4"></path>
+                <path d="M5 15v5h14v-5"></path>
+            </symbol>
+            <symbol id="nav-icon-home" viewBox="0 0 24 24">
+                <path d="m3 11 9-8 9 8"></path>
+                <path d="M5 10v10h14V10"></path>
+                <path d="M9 20v-6h6v6"></path>
+            </symbol>
+            <symbol id="nav-icon-chart" viewBox="0 0 24 24">
+                <path d="M4 19V5"></path>
+                <path d="M4 19h17"></path>
+                <path d="M8 16v-4"></path>
+                <path d="M12 16V8"></path>
+                <path d="M16 16v-6"></path>
+            </symbol>
+            <symbol id="nav-icon-clock" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M12 7v5l3 2"></path>
+            </symbol>
+            <symbol id="nav-icon-scan" viewBox="0 0 24 24">
+                <path d="M3 8V5a2 2 0 0 1 2-2h3"></path>
+                <path d="M16 3h3a2 2 0 0 1 2 2v3"></path>
+                <path d="M21 16v3a2 2 0 0 1-2 2h-3"></path>
+                <path d="M8 21H5a2 2 0 0 1-2-2v-3"></path>
+                <path d="M7 12h10"></path>
+            </symbol>
+        </defs>
+    </svg>
+    <header class="top-nav">
+        <div class="logo"><svg class="logo-icon nav-icon" aria-hidden="true"><use href="#nav-icon-pin"></use></svg>城市充电基础设施决策平台</div>
+        <div class="menu-items">
+            <div class="dropdown">
+                <button class="menu-btn dropbtn" onclick="toggleDropdown('dropdown-data')">
+                    <svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-database"></use></svg>
+                    <span class="menu-label">时空数据管理与多维可视</span><span class="menu-caret" aria-hidden="true">▼</span>
+                </button>
+                <div id="dropdown-data" class="dropdown-content">
+                    <a href="#" onclick="openDataInputModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-upload"></use></svg><span>数据输入管理</span></a>
+                    <a id="data-storage-menu" href="#" onclick="openStorageModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-database"></use></svg><span>数据存储管理</span></a>
+                    <a href="#" onclick="switchTo3D(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-home"></use></svg><span>返回首页</span></a>
+                </div>
+            </div>
+            <div class="dropdown">
+                <button class="menu-btn dropbtn" onclick="toggleDropdown('dropdown-sense')">
+                    <svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-activity"></use></svg>
+                    <span class="menu-label">充电服务时空智能感知分析</span><span class="menu-caret" aria-hidden="true">▼</span>
+                </button>
+                <div id="dropdown-sense" class="dropdown-content">
+                    <a href="#" onclick="openChargingModule('hotspot'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>需求热力分布</span></a>
+                    <a href="#" onclick="openSpatiotemporalModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>时空演化推演</span></a>
+                    <a href="#" onclick="openChargingModule('coverage'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>服务圈与盲区</span></a>
+                    <a href="#" onclick="openOperationsModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-activity"></use></svg><span>充电桩运营态势分析</span></a>
+                </div>
+            </div>
+            <button class="menu-btn" onclick="openSelectionSidebar()"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-pin"></use></svg><span class="menu-label">新建选址方案</span></button>
+            <button class="menu-btn" onclick="openChargingModule('scheme-comparison')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-layers"></use></svg><span class="menu-label">智能选址方案多维分析</span></button>
+        </div>
+        <div class="user-info">👤 规划管理员</div>
+    </header>
+
+    <div id="cesiumContainer"></div>
+    <div id="map2d"></div>
+
+    <section id="charging-module" class="charging-module" aria-hidden="true">
+        <header class="charging-module-bar">
+            <div>
+                <strong id="charging-module-title">城市充电需求热力分析</strong>
+                <span id="charging-module-status" class="charging-module-status">正在连接分析服务...</span>
+            </div>
+            <button class="charging-module-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+        </header>
+        <iframe
+            id="charging-module-frame"
+            class="charging-module-frame"
+            title="充电服务空间分析"
+            referrerpolicy="no-referrer"
+        ></iframe>
+    </section>
+
+    <section id="spatiotemporal-module" class="spatiotemporal-module" aria-hidden="true">
+        <header class="temporal-header">
+            <div class="temporal-heading">
+                <span class="temporal-kicker">CHARGING DEMAND / 31 MONTHS</span>
+                <h1>时空演化推演</h1>
+                <span id="temporal-data-status" class="temporal-data-status">正在读取聚合数据...</span>
+            </div>
+            <button class="temporal-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+        </header>
+        <div class="temporal-layout">
+            <aside class="temporal-sidebar">
+                <div class="temporal-sidebar-title">
+                    <div>
+                        <span class="section-eyebrow">FILTERS</span>
+                        <h2>分析条件</h2>
+                    </div>
+                    <button id="temporal-reset" class="icon-action" type="button" title="重置筛选" aria-label="重置筛选">↺</button>
+                </div>
+                <div class="temporal-filter-group">
+                    <label for="temporal-year">年份范围</label>
+                    <select id="temporal-year" class="temporal-select">
+                        <option value="全部">全部年份</option>
+                        <option value="2023">2023</option>
+                        <option value="2024">2024</option>
+                        <option value="2025">2025（截至7月）</option>
+                    </select>
+                </div>
+                <div class="temporal-filter-group">
+                    <label for="temporal-calendar">日历类型</label>
+                    <select id="temporal-calendar" class="temporal-select">
+                        <option value="全部">全部日期</option>
+                        <option value="工作日">工作日</option>
+                        <option value="周末">周末</option>
+                        <option value="节假日">法定节假日</option>
+                    </select>
+                </div>
+                <div class="temporal-filter-group">
+                    <label for="temporal-power">充电功率</label>
+                    <select id="temporal-power" class="temporal-select">
+                        <option value="全部">全部类型</option>
+                        <option value="快充">快充</option>
+                        <option value="慢充">慢充</option>
+                        <option value="超充">超充</option>
+                        <option value="未知">未知</option>
+                    </select>
+                </div>
+                <div class="temporal-filter-group">
+                    <label for="temporal-month">空间月份</label>
+                    <select id="temporal-month" class="temporal-select">
+                        <option value="全部">全部月份累计</option>
+                    </select>
+                </div>
+                <div class="temporal-side-rule"></div>
+                <div class="temporal-side-stat">
+                    <span>数据范围</span>
+                    <strong id="temporal-range-label">2023.01 - 2025.07</strong>
+                </div>
+                <div class="temporal-side-stat">
+                    <span>当前筛选</span>
+                    <strong id="temporal-filter-label">全部年份 · 全部日期 · 全部类型</strong>
+                </div>
+                <p class="temporal-side-note">小时负载按订单与整点时段的实际重叠分钟计算。空间视图使用站点 WGS84 坐标，点面积表示所选月份的订单规模。</p>
+            </aside>
+
+            <main class="temporal-dashboard">
+                <div id="temporal-loading" class="temporal-loading">正在加载时空演化数据...</div>
+                <div class="temporal-kpis">
+                    <article class="temporal-kpi kpi-blue"><span>平均日订单</span><strong id="kpi-orders">--</strong><small id="kpi-orders-meta">--</small></article>
+                    <article class="temporal-kpi kpi-teal"><span>平均日电量</span><strong id="kpi-energy">--</strong><small id="kpi-energy-meta">kWh / 日</small></article>
+                    <article class="temporal-kpi kpi-orange"><span>峰值时刻</span><strong id="kpi-peak">--</strong><small id="kpi-peak-meta">平均在充车辆 --</small></article>
+                    <article class="temporal-kpi kpi-red"><span>观察天数</span><strong id="kpi-days">--</strong><small id="kpi-days-meta">当前筛选范围</small></article>
+                </div>
+
+                <div class="temporal-spatial-grid">
+                    <section class="temporal-panel temporal-spatial-panel">
+                        <div class="temporal-panel-heading">
+                            <div><span class="panel-tag tag-spatial">S</span><h2>充电站空间分布与需求强度</h2></div>
+                            <span id="temporal-spatial-caption" class="panel-caption">全部月份累计</span>
+                        </div>
+                        <div class="temporal-legend" id="temporal-spatial-legend"></div>
+                        <svg id="temporal-spatial-chart" class="temporal-chart temporal-spatial-chart" viewBox="0 0 900 400" role="img" aria-label="按行政区着色的充电站空间分布"></svg>
+                    </section>
+                    <section class="temporal-panel temporal-district-panel">
+                        <div class="temporal-panel-heading">
+                            <div><span class="panel-tag tag-rank">R</span><h2>行政区需求排名</h2></div>
+                            <span class="panel-caption">订单量 / 活跃站点</span>
+                        </div>
+                        <div id="temporal-district-ranking" class="temporal-district-ranking"></div>
+                    </section>
+                </div>
+
+                <section class="temporal-panel temporal-panel-wide">
+                    <div class="temporal-panel-heading">
+                        <div><span class="panel-tag tag-trend">T</span><h2>行政区 31 个月需求演化</h2></div>
+                        <span class="panel-caption">订单量 / 月 · 选择空间月份可定位</span>
+                    </div>
+                    <div class="temporal-legend" id="temporal-district-trend-legend"></div>
+                    <svg id="temporal-district-trend" class="temporal-chart temporal-district-trend" viewBox="0 0 900 300" role="img" aria-label="各行政区月度充电订单趋势"></svg>
+                </section>
+
+                <section class="temporal-panel temporal-panel-wide">
+                    <div class="temporal-panel-heading">
+                        <div><span class="panel-tag tag-blue">A</span><h2>24小时高峰与谷段</h2></div>
+                        <span class="panel-caption">按小时平均在充车辆</span>
+                    </div>
+                    <div class="temporal-legend" id="temporal-line-legend"></div>
+                    <svg id="temporal-line-chart" class="temporal-chart" viewBox="0 0 900 280" role="img" aria-label="24小时负载曲线"></svg>
+                </section>
+
+                <section class="temporal-panel temporal-panel-wide temporal-heatmap-panel">
+                    <div class="temporal-panel-heading">
+                        <div><span class="panel-tag tag-teal">B</span><h2>7天 × 24小时使用热力矩阵</h2></div>
+                        <span class="panel-caption">颜色越暖表示平均负载越高</span>
+                    </div>
+                    <div id="temporal-heatmap" class="temporal-heatmap" role="img" aria-label="7天24小时使用热力矩阵"></div>
+                </section>
+
+                <div class="temporal-panel-grid">
+                    <section class="temporal-panel">
+                        <div class="temporal-panel-heading">
+                            <div><span class="panel-tag tag-orange">C</span><h2>31个月季节演化趋势</h2></div>
+                            <span class="panel-caption">订单量 / 月</span>
+                        </div>
+                        <svg id="temporal-month-chart" class="temporal-chart temporal-month-chart" viewBox="0 0 900 300" role="img" aria-label="31个月订单趋势"></svg>
+                    </section>
+                    <section class="temporal-panel">
+                        <div class="temporal-panel-heading">
+                            <div><span class="panel-tag tag-purple">D</span><h2>充电时长结构</h2></div>
+                            <span class="panel-caption">订单占比</span>
+                        </div>
+                        <div id="temporal-duration-chart" class="temporal-duration-chart"></div>
+                    </section>
+                </div>
+            </main>
+        </div>
+    </section>
+
+    <section id="operations-module" class="operations-module" aria-hidden="true">
+        <header class="operations-header">
+            <div class="operations-heading">
+                <span class="operations-kicker">OPERATIONS / ORDER INTELLIGENCE</span>
+                <h1>充电桩运营态势分析</h1>
+                <span id="operations-data-status" class="operations-data-status">正在读取订单数据...</span>
+            </div>
+            <div class="operations-controls">
+                <label>时间跨度
+                    <select id="operations-period" class="operations-select">
+                        <option value="all">全周期</option>
+                        <option value="2023">2023 年</option>
+                        <option value="2024">2024 年</option>
+                        <option value="2025">2025 年（截至 7 月）</option>
+                    </select>
+                </label>
+                <label>单站选择
+                    <select id="operations-station-select" class="operations-select operations-station-select">
+                        <option value="">读取站点...</option>
+                    </select>
+                </label>
+                <button class="operations-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+            </div>
+        </header>
+        <div class="operations-content">
+            <section class="operations-overview">
+                <article class="operations-panel operations-matrix-panel">
+                    <div class="operations-panel-heading">
+                        <div><span class="operations-tag tag-matrix">A</span><div><span class="operations-eyebrow">ASSET EFFICIENCY</span><h2>站点资产效能波士顿矩阵</h2></div></div>
+                        <span class="operations-caption">点击散点查看单站诊断</span>
+                    </div>
+                    <div class="matrix-axis-note"><span>高效增长区</span><span>平均线 = 当前筛选范围</span></div>
+                    <svg id="operations-matrix-chart" class="operations-chart matrix-chart" viewBox="0 0 760 390" role="img" aria-label="站点资产效能波士顿矩阵"></svg>
+                    <div class="matrix-legend"><span><i class="matrix-dot"></i>运营站点</span><span><i class="matrix-dot selected"></i>当前选中</span><span>横轴：日均订单频次</span><span>纵轴：平均单笔充电量</span></div>
+                </article>
+                <aside class="operations-panel operations-rank-panel">
+                    <div class="operations-panel-heading">
+                        <div><span class="operations-tag tag-rank">B</span><div><span class="operations-eyebrow">QUICK RANKING</span><h2>综合运行红黑榜</h2></div></div>
+                        <span class="operations-caption">Top 5</span>
+                    </div>
+                    <div class="rank-tabs" role="tablist" aria-label="运行榜单">
+                        <button type="button" class="rank-tab is-active" data-rank="red">红榜 · 高效</button>
+                        <button type="button" class="rank-tab" data-rank="black">黑榜 · 预警</button>
+                    </div>
+                    <div id="operations-rank-list" class="operations-rank-list"></div>
+                    <p id="operations-rank-note" class="operations-rank-note">按当前时间范围的日均收益排序</p>
+                </aside>
+            </section>
+
+            <section id="operations-detail" class="operations-detail" aria-live="polite">
+                <div class="operations-detail-heading">
+                    <div>
+                        <span class="operations-eyebrow">STATION DRILL-DOWN</span>
+                        <h2 id="operations-detail-title">单站运行全景</h2>
+                    </div>
+                    <span id="operations-detail-period" class="operations-caption"></span>
+                </div>
+                <div class="operations-kpis">
+                    <article class="operations-kpi kpi-health"><span>运营健康度</span><strong id="operations-kpi-health">--</strong><small id="operations-kpi-health-meta">综合效能评分</small></article>
+                    <article class="operations-kpi kpi-orders"><span>日均订单</span><strong id="operations-kpi-orders">--</strong><small id="operations-kpi-orders-meta">订单频次</small></article>
+                    <article class="operations-kpi kpi-revenue"><span>日均收益</span><strong id="operations-kpi-revenue">--</strong><small id="operations-kpi-revenue-meta">元 / 日</small></article>
+                    <article class="operations-kpi kpi-load"><span>时段覆盖率</span><strong id="operations-kpi-load">--</strong><small id="operations-kpi-load-meta">按小时订单覆盖估算</small></article>
+                    <article class="operations-kpi kpi-gap"><span>最长断单</span><strong id="operations-kpi-gap">--</strong><small id="operations-kpi-gap-meta">连续无订单时长</small></article>
+                </div>
+                <div class="operations-detail-grid">
+                    <article class="operations-panel operations-trend-panel">
+                        <div class="operations-panel-heading"><div><span class="operations-tag tag-trend">C</span><div><span class="operations-eyebrow">LOAD TREND</span><h2>站点负载趋势</h2></div></div><span class="operations-caption">月度订单量</span></div>
+                        <svg id="operations-detail-trend" class="operations-chart detail-trend-chart" viewBox="0 0 900 290" role="img" aria-label="单站月度订单趋势"></svg>
+                    </article>
+                    <article class="operations-panel operations-continuity-panel">
+                        <div class="operations-panel-heading"><div><span class="operations-tag tag-continuity">D</span><div><span class="operations-eyebrow">ORDER CONTINUITY</span><h2>断单连续性预警</h2></div></div><span class="operations-caption">24 小时画像</span></div>
+                        <div id="operations-continuity-band" class="continuity-band"></div>
+                        <div class="continuity-scale"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+                        <div id="operations-gap-note" class="operations-gap-note"></div>
+                        <div id="operations-gap-list" class="operations-gap-list"></div>
+                    </article>
+                </div>
+            </section>
+        </div>
+    </section>
+
+    <section id="data-input-module" class="data-input-module" aria-hidden="true">
+        <header class="data-input-header">
+            <div>
+                <span class="data-input-eyebrow">CHARGING ASSET ENTRY</span>
+                <h1>充电设施数据输入管理</h1>
+                <span id="data-input-status" class="data-input-status">录入充电站及充电桩基础信息</span>
+            </div>
+            <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">&times;</button>
+        </header>
+        <div class="data-input-layout">
+            <aside class="data-input-form-panel">
+                <div class="data-input-section-heading">
+                    <div>
+                        <span class="data-input-eyebrow">STATION FORM</span>
+                        <h2 id="data-input-form-title">新增充电站</h2>
+                    </div>
+                    <button id="data-input-reset" class="data-input-secondary-btn" type="button">清空</button>
+                </div>
+                <div class="data-input-import">
+                    <input id="data-input-file" type="file" accept=".xlsx,.csv">
+                    <button id="data-input-import-btn" class="data-input-secondary-btn" type="button">识别并导入</button>
+                </div>
+                <form id="data-input-form">
+                    <div class="data-input-form-grid">
+                        <label>站点编码<span>*</span><input id="input-station-code" required maxlength="64" placeholder="例如 WH-EV-001"></label>
+                        <label>站点名称<span>*</span><input id="input-station-name" required maxlength="160" placeholder="请输入站点名称"></label>
+                        <label>所属行政区<span>*</span>
+                            <select id="input-district" required>
+                                <option value="">请选择</option>
+                                <option>江岸区</option><option>江汉区</option><option>硚口区</option><option>汉阳区</option>
+                                <option>武昌区</option><option>青山区</option><option>洪山区</option><option>东西湖区</option>
+                                <option>汉南区</option><option>蔡甸区</option><option>江夏区</option><option>黄陂区</option><option>新洲区</option>
+                            </select>
+                        </label>
+                        <label>运营状态
+                            <select id="input-status"><option>运营</option><option>规划</option><option>建设中</option><option>停运</option></select>
+                        </label>
+                        <label class="data-input-wide">详细地址<span>*</span><input id="input-address" required maxlength="240" placeholder="街道、门牌号或停车场位置"></label>
+                        <label>经度<span>*</span><input id="input-longitude" type="number" required min="113" max="116" step="0.000001" placeholder="114.305500"></label>
+                        <label>纬度<span>*</span><input id="input-latitude" type="number" required min="29" max="32" step="0.000001" placeholder="30.592800"></label>
+                        <label>站点类型
+                            <select id="input-station-type"><option>公共充电站</option><option>专用充电站</option><option>换电站</option><option>其他</option></select>
+                        </label>
+                        <label>运营商<input id="input-operator" maxlength="120" placeholder="可选"></label>
+                        <label>交流桩数量<input id="input-ac-count" type="number" min="0" step="1" value="0"></label>
+                        <label>直流桩数量<input id="input-dc-count" type="number" min="0" step="1" value="0"></label>
+                        <label>总功率（kW）<input id="input-total-power" type="number" min="0" step="0.01" value="0"></label>
+                        <label>停车位数量<input id="input-parking-spaces" type="number" min="0" step="1" value="0"></label>
+                        <label>营业时间<input id="input-opening-hours" maxlength="80" placeholder="例如 00:00-24:00"></label>
+                        <label>联系电话<input id="input-contact-phone" maxlength="40" placeholder="可选"></label>
+                        <label class="data-input-wide">备注<textarea id="input-notes" maxlength="1000" rows="3" placeholder="补充说明"></textarea></label>
+                    </div>
+                    <div class="data-input-form-actions">
+                        <button id="data-input-cancel-edit" class="data-input-secondary-btn" type="button" hidden>取消编辑</button>
+                        <button id="data-input-submit" class="data-input-primary-btn" type="submit">保存数据</button>
+                    </div>
+                </form>
+            </aside>
+            <section class="data-input-list-panel">
+                <div class="data-input-section-heading">
+                    <div>
+                        <span class="data-input-eyebrow">SAVED STATIONS</span>
+                        <h2>已录入充电站</h2>
+                    </div>
+                    <div class="data-input-list-actions">
+                        <strong id="data-input-count">0</strong>
+                        <button id="data-input-refresh" class="data-input-icon-btn data-input-icon-btn-light" type="button" title="刷新列表" aria-label="刷新列表">&#8635;</button>
+                    </div>
+                </div>
+                <div class="data-input-table-wrap">
+                    <table class="data-input-table">
+                        <thead><tr><th>站点</th><th>行政区</th><th>状态</th><th>充电桩</th><th>总功率</th><th>更新时间</th><th>操作</th></tr></thead>
+                        <tbody id="data-input-table-body"></tbody>
+                    </table>
+                    <div id="data-input-empty" class="data-input-empty">暂无录入数据</div>
+                </div>
+            </section>
+        </div>
+    </section>
+
+    <section id="storage-module" class="storage-module" aria-hidden="true">
+        <header class="storage-header">
+            <div>
+                <span class="storage-eyebrow">SCENARIO ARCHIVE</span>
+                <h1>数据存储管理</h1>
+                <span id="storage-status" class="storage-status">选择历史报告查看详情</span>
+            </div>
+            <div class="storage-header-actions">
+                <button id="storage-refresh" class="storage-icon-btn" type="button" title="刷新报告" aria-label="刷新报告">&#8635;</button>
+                <button class="storage-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">&times;</button>
+            </div>
+        </header>
+        <div class="storage-layout">
+            <section class="storage-list-panel">
+                <div class="storage-section-heading">
+                    <div>
+                        <span class="storage-eyebrow">SAVED REPORTS</span>
+                        <h2>历史选址报告</h2>
+                    </div>
+                    <strong id="storage-report-count">0</strong>
+                </div>
+                <div class="storage-table-wrap">
+                    <table class="storage-table">
+                        <thead>
+                            <tr>
+                                <th>报告名称</th>
+                                <th>算法组合</th>
+                                <th>点位数</th>
+                                <th>保存时间</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="storage-report-body"></tbody>
+                    </table>
+                    <div id="storage-empty" class="storage-empty" hidden>暂无已保存的选址报告</div>
+                </div>
+            </section>
+            <section class="storage-detail-panel">
+                <div id="storage-detail-empty" class="storage-detail-empty">
+                    <span>REPORT DETAIL</span>
+                    <h2>从左侧选择一份报告查看详情</h2>
+                </div>
+                <div id="storage-detail" class="storage-detail" hidden>
+                    <div class="storage-detail-heading">
+                        <div>
+                            <span class="storage-eyebrow">SCENARIO DETAIL</span>
+                            <h2 id="storage-detail-title">选址方案报告</h2>
+                            <p id="storage-detail-meta"></p>
+                        </div>
+                        <button id="storage-restore-btn" class="storage-primary-btn" type="button">在三维地图中恢复</button>
+                    </div>
+                    <section class="storage-parameter-section">
+                        <h3>方案参数</h3>
+                        <div id="storage-parameters" class="storage-parameter-grid"></div>
+                    </section>
+                    <section class="storage-result-section">
+                        <div class="storage-result-heading">
+                            <h3>推荐点位</h3>
+                            <span id="storage-result-count">0 个点位</span>
+                        </div>
+                        <div class="storage-result-table-wrap">
+                            <table class="storage-table storage-result-table">
+                                <thead>
+                                    <tr>
+                                        <th>推荐算法</th>
+                                        <th>区域类型</th>
+                                        <th>需求权重</th>
+                                        <th>综合得分</th>
+                                        <th>纬度</th>
+                                        <th>经度</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="storage-result-body"></tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
+            </section>
+        </div>
+    </section>
+
+    <aside id="selection-sidebar" class="selection-sidebar" aria-hidden="true">
+        <div class="selection-sidebar-header">
+            <div>
+                <span class="selection-eyebrow">NEW SITING SCHEME</span>
+                <h2>新建选址方案</h2>
+            </div>
+            <div class="scheme-guide-header-actions">
+                <button id="scheme-guide-reset" class="selection-sidebar-close scheme-guide-reset" type="button" title="重新开始" aria-label="重新开始">&#8635;</button>
+                <button class="selection-sidebar-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+            </div>
+        </div>
+        <nav class="scheme-guide-progress" aria-label="新建方案步骤">
+            <button class="scheme-guide-step" type="button" data-guide-step="1"><span class="scheme-guide-step-index">1</span><span>方案</span></button>
+            <button class="scheme-guide-step" type="button" data-guide-step="2"><span class="scheme-guide-step-index">2</span><span>数据</span></button>
+            <button class="scheme-guide-step" type="button" data-guide-step="3"><span class="scheme-guide-step-index">3</span><span>研判</span></button>
+            <button class="scheme-guide-step" type="button" data-guide-step="4"><span class="scheme-guide-step-index">4</span><span>配置</span></button>
+            <button class="scheme-guide-step" type="button" data-guide-step="5"><span class="scheme-guide-step-index">5</span><span>推演</span></button>
+        </nav>
+        <div class="selection-sidebar-body">
+            <section class="scheme-guide-panel" data-guide-panel="1">
+                <span class="scheme-guide-kicker">STEP 01 / SCHEME</span>
+                <h3>方案基本信息</h3>
+                <p class="scheme-guide-intro">建立本次规划任务，后续参数和结果将随方案保存。</p>
+                <div class="scheme-guide-field">
+                    <label for="scheme_name">方案名称</label>
+                    <input id="scheme_name" type="text" value="武汉市充电设施选址方案" maxlength="60">
+                </div>
+                <div class="scheme-guide-field-grid">
+                    <div class="scheme-guide-field">
+                        <label for="scheme_region">规划区域</label>
+                        <select id="scheme_region" class="custom-select">
+                            <option value="武汉市">武汉市</option>
+                        </select>
+                    </div>
+                    <div class="scheme-guide-field">
+                        <label for="scheme_period">规划周期</label>
+                        <select id="scheme_period" class="custom-select">
+                            <option value="近期（1-3年）">近期（1-3年）</option>
+                            <option value="中期（3-5年）">中期（3-5年）</option>
+                            <option value="远期（5年以上）">远期（5年以上）</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="scheme-guide-field">
+                    <label for="scheme_objective">规划目标</label>
+                    <textarea id="scheme_objective" rows="3" maxlength="180" placeholder="例如：补足服务盲区，兼顾建设成本与覆盖效率"></textarea>
+                </div>
+            </section>
+
+            <section class="scheme-guide-panel" data-guide-panel="2" hidden>
+                <span class="scheme-guide-kicker">STEP 02 / DATA</span>
+                <h3>数据准备</h3>
+                <p class="scheme-guide-intro">确认当前数据底座，必要时进入数据管理补充或核对记录。</p>
+                <div class="scheme-guide-status-list">
+                    <div><span>空间候选数据</span><strong>POI 数据已接入</strong></div>
+                    <div><span>运营分析数据</span><strong>站点与订单数据已接入</strong></div>
+                    <div><span>方案存储</span><strong>历史报告库可用</strong></div>
+                </div>
+                <div class="scheme-guide-action-list">
+                    <button type="button" data-guide-action="data-input"><span><b>数据输入管理</b><small>新增、编辑或导入充电站数据</small></span><em>进入</em></button>
+                    <button type="button" data-guide-action="data-storage"><span><b>数据存储管理</b><small>核对历史方案及推演报告</small></span><em>进入</em></button>
+                </div>
+            </section>
+
+            <section class="scheme-guide-panel" data-guide-panel="3" hidden>
+                <span class="scheme-guide-kicker">STEP 03 / ANALYSIS</span>
+                <h3>需求与缺口研判</h3>
+                <p class="scheme-guide-intro">按需查看已有分析，访问状态会保留在当前方案草稿中。</p>
+                <div class="scheme-guide-action-list scheme-guide-analysis-list">
+                    <button type="button" data-guide-analysis="hotspot"><span><b>需求热力分布</b><small>识别充电需求集中区域</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="temporal"><span><b>时空演化推演</b><small>判断需求变化趋势与峰值</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="coverage"><span><b>服务圈与盲区</b><small>定位现有服务覆盖缺口</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="operations"><span><b>运营态势分析</b><small>核查存量设施运行状态</small></span><em>查看</em></button>
+                </div>
+                <div class="scheme-guide-field scheme-guide-analysis-note">
+                    <label for="scheme_analysis_note">研判结论</label>
+                    <textarea id="scheme_analysis_note" rows="3" maxlength="220" placeholder="记录重点需求区域、服务盲区或运营问题"></textarea>
+                </div>
+            </section>
+
+            <section class="scheme-guide-panel" data-guide-panel="4" hidden>
+                <span class="scheme-guide-kicker">STEP 04 / CONFIGURATION</span>
+                <h3>候选点与规划参数</h3>
+                <div class="selection-section scheme-guide-config-section">
+                <h3>候选点生成方式</h3>
+            <select id="candidate_mode" class="custom-select" style="margin-bottom: 15px;">
+                <option value="poi">1. 基于现有 POI 智能筛选 (推荐)</option>
+                <option value="grid">2. 均匀网格插值生成</option>
+                <option value="manual">3. 二维地图人工打点</option>
+                <option value="upload">4. CSV 坐标批量上传</option>
+            </select>
+
+            <div id="panel-poi" class="mode-tip">👉 候选区域默认为整个武汉市，系统将基于现有 POI 智能筛选。</div>
+            <div id="panel-grid" class="mode-tip" style="display:none;">👉 候选区域默认为整个武汉市，系统将自动划分 500m 网格进行评估。</div>
+            <div id="panel-manual" class="mode-tip" style="display:none;">
+                👉 提示：请直接在左侧地图上点击打点。<br>
+                <span style="color:#ffcc00; display:block; margin-top:5px;">点击已经打好的点即可将其删除。</span>
+                <button id="clearManualBtn" class="submit-btn" style="background:#ff4d4f; margin-top:10px;">清空全部打点</button>
+            </div>
+            <div id="panel-upload" class="mode-tip" style="display:none;">
+                <input type="file" id="upload_file" accept=".csv" style="width:100%; margin-bottom:10px; color:#fff;">
+                <div id="upload_preview_area" style="display:none;">
+                    <p id="upload_point_count" style="color:#00E5FF; margin-bottom:10px; font-weight:bold;"></p>
+                    <button id="btnPreviewCsv" class="submit-btn" style="margin-bottom:5px;">地图预览</button>
+                    <button id="btnDeleteCsv" class="submit-btn" style="background:#ff4d4f;">删除重传</button>
+                </div>
+            </div>
+                </div>
+
+                <div class="selection-section scheme-guide-config-section">
+                <h3>规划参数</h3>
+            <div class="form-group"><label>建设预算(万):</label><input type="number" id="budget" value="2000"></div>
+            <div class="form-group"><label>覆盖偏好(覆盖 vs 经济):</label><input type="range" id="w_coverage" min="0" max="100" value="60"></div>
+            <div class="form-group"><label>最小站距(m):</label><input type="number" id="min_spacing" value="800"></div>
+            <div class="form-group"><label>最大绕行容忍(km):</label><input type="number" id="max_dist" value="3.0"></div>
+            
+            <input type="hidden" id="avg_time" value="60">
+            <input type="hidden" id="grid_limit" value="800">
+                </div>
+            </section>
+
+            <section class="scheme-guide-panel" data-guide-panel="5" hidden>
+                <span class="scheme-guide-kicker">STEP 05 / SIMULATION</span>
+                <h3>算法选择与推演</h3>
+                <div id="scheme-guide-summary" class="scheme-guide-summary"></div>
+                <div class="selection-section scheme-guide-config-section">
+                <h3>对比算法</h3>
+            <div class="form-group">
+                <div id="algo_checkboxes" style="background:rgba(0,0,0,0.3); padding:10px; border-radius:4px;">
+                    <label><input type="checkbox" value="dynamic" checked> 动态博弈优化 (原创)</label>
+                    <label><input type="checkbox" value="kmeans"> K-Means 均值聚类</label>
+                    <label><input type="checkbox" value="pmedian"> P-Median 加权最小距离</label>
+                    <label><input type="checkbox" value="mclp"> MCLP 最大化覆盖面积</label>
+                    <label><input type="checkbox" value="kcenter"> K-Center 瓶颈最小化</label>
+                    <label><input type="checkbox" value="sa"> SA 模拟退火智能搜索</label>
+                </div>
+            </div>
+            <button id="calcBtn" class="submit-btn" style="background:#E53935; margin-top:5px;">启动推演计算</button>
+                </div>
+            </section>
+        </div>
+        <div class="scheme-guide-footer">
+            <div id="scheme-guide-feedback" class="scheme-guide-feedback" aria-live="polite"></div>
+            <div class="scheme-guide-footer-actions">
+                <button id="scheme-guide-prev" type="button">上一步</button>
+                <span>步骤 <strong id="scheme-guide-current">1</strong> / 5</span>
+                <button id="scheme-guide-next" type="button">下一步</button>
+            </div>
+        </div>
+    </aside>
+
+    <aside id="result-map-tools" class="result-map-tools" hidden>
+        <header class="result-map-tools-header">
+            <div>
+                <span class="result-map-eyebrow">SITING RESULTS</span>
+                <h2>选址结果图层</h2>
+            </div>
+            <strong id="result-map-count">0</strong>
+        </header>
+        <section class="result-map-section">
+            <span class="result-map-label">算法筛选</span>
+            <div id="result-algorithm-filters" class="result-algorithm-filters"></div>
+        </section>
+        <div class="result-map-actions">
+            <button id="result-consensus-toggle" type="button" aria-pressed="false">共识点</button>
+            <button id="result-candidates-toggle" type="button" aria-pressed="true">候选点</button>
+            <button id="result-service-toggle" type="button" aria-pressed="true">服务圈</button>
+        </div>
+        <div class="result-map-legend">
+            <span><i class="legend-candidate"></i>候选点</span>
+            <span><i class="legend-recommended">1</i>推荐点</span>
+            <span><i class="legend-consensus">2</i>共识点</span>
+        </div>
+        <section id="result-site-detail" class="result-site-detail" hidden>
+            <div class="result-site-detail-heading">
+                <div>
+                    <span id="result-site-kicker">RECOMMENDED SITE</span>
+                    <h3 id="result-site-title">推荐点详情</h3>
+                </div>
+                <button id="result-site-detail-close" type="button" title="关闭详情" aria-label="关闭详情">×</button>
+            </div>
+            <dl class="result-site-metrics">
+                <div><dt>综合得分</dt><dd id="result-site-score">--</dd></div>
+                <div><dt>需求权重</dt><dd id="result-site-weight">--</dd></div>
+                <div><dt>服务半径</dt><dd id="result-site-radius">--</dd></div>
+                <div><dt>覆盖 POI</dt><dd id="result-site-poi-total">--</dd></div>
+            </dl>
+            <div class="result-site-poi-section">
+                <span class="result-map-label">服务圈覆盖 POI</span>
+                <div id="result-site-poi-list" class="result-site-poi-list"></div>
+            </div>
+        </section>
+    </aside>
+
+    <!-- 弹窗3：结果报告表格 -->
+    <!-- 注意这里宽度改成了 650px，为了装下经纬度 -->
+    <div id="modal-result" class="floating-modal" style="top: 80px; right: 20px; left:auto; width: 650px;">
+        <div class="modal-header" style="user-select: none;"><span>选址方案报告</span><button class="close-btn" onclick="closeModal('modal-result')">×</button></div>
+        <div class="modal-body" style="max-height: 60vh;">
+            <div style="display: flex; justify-content: flex-end; margin-bottom: 10px; gap: 10px;">
+                <button id="btnReselect" class="submit-btn" style="width:120px; background:#ff4d4f;">重新选址</button>
+                <button id="saveReportBtn" class="submit-btn" style="width:120px; background:#257a64;">保存报告</button>
+                <button id="exportCsvBtn" class="submit-btn" style="width:120px; background:#1E88E5;">导出报表</button>
+            </div>
+            <p id="result-summary" style="color:#ccc; font-size:13px; margin-bottom:10px;">暂无计算结果，请先进行推演。</p>
+            <div style="background: rgba(0,0,0,0.3); padding: 10px; border-radius: 4px; margin-bottom: 15px; font-size: 12px; color: #eee; display: flex; flex-wrap: wrap; gap: 12px;">
+                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#E53935; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>动态博弈 (红)</span>
+                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#1E88E5; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>K-Means (蓝)</span>
+                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#43A047; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>P-Median (绿)</span>
+                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#FFB300; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>MCLP (橙)</span>
+                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#8E24AA; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>K-Center (紫)</span>
+                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#00ACC1; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>SA模拟退火 (青)</span>
+            </div>
+            <table class="dark-table">
+                <!-- 新增：纬度，经度 -->
+                <thead><tr><th>推荐算法</th><th>区域类型</th><th>需求权重</th><th>综合得分</th><th>纬度</th><th>经度</th></tr></thead>
+                <tbody id="result-tbody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script src="/app.js?v=20260811-analysis-recovery"></script>
+    
+<!-- Coze 智能体显示位置 -->
+<button
+  id="coze-chat-launcher"
+  type="button"
+  aria-controls="coze-chat-panel"
+  aria-expanded="false"
+  title="打开智能选址助手"
+>AI</button>
+
+<aside id="coze-chat-panel" aria-label="智能选址助手">
+  <header class="coze-chat-header">
+    <strong>智能选址助手</strong>
+    <button id="coze-chat-close" type="button" aria-label="收起智能选址助手" title="收起">&times;</button>
+  </header>
+  <div id="coze-web-sdk-container"></div>
+</aside>
+
+<style>
+  #coze-chat-panel {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    width: min(650px, calc(100vw - 48px));
+    height: min(760px, calc(100vh - 48px));
+    z-index: 9999;
+    background: #fff;
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+    display: flex;
+    flex-direction: column;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(16px);
+    transition: opacity 160ms ease, transform 160ms ease, visibility 160ms;
+  }
+
+  #coze-chat-panel.is-open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+
+  .coze-chat-header {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 0 10px 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: #202124;
+    background: #fff;
+    border-bottom: 1px solid #e5e7eb;
+  }
+
+  .coze-chat-header strong {
+    font-size: 14px;
+    letter-spacing: 0;
+  }
+
+  #coze-chat-close,
+  #coze-chat-launcher {
+    border: 0;
+    cursor: pointer;
+  }
+
+  #coze-chat-close {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    color: #4b5563;
+    background: transparent;
+    font-size: 26px;
+    line-height: 34px;
+  }
+
+  #coze-chat-close:hover {
+    color: #111827;
+    background: #f3f4f6;
+  }
+
+  #coze-chat-launcher {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    width: 56px;
+    height: 56px;
+    z-index: 10000;
+    border-radius: 50%;
+    color: #fff;
+    background: #1769aa;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0;
+  }
+
+  #coze-chat-launcher:hover {
+    background: #12578e;
+  }
+
+  #coze-chat-launcher.is-hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  #coze-web-sdk-container {
+    width: 100%;
+    min-height: 0;
+    flex: 1;
+  }
+
+  @media (max-width: 600px) {
+    #coze-chat-panel {
+      right: 12px;
+      bottom: 12px;
+      width: calc(100vw - 24px);
+      height: calc(100vh - 24px);
+    }
+
+    #coze-chat-launcher {
+      right: 12px;
+      bottom: 12px;
+    }
+  }
+</style>
+
+<script src="https://lf-cdn.coze.cn/obj/unpkg/latest/coze/web-sdk/dist/js-umd/index.min.js"></script>
+
+<script>
+  window.cozeWebSDK.init({
+    container: "#coze-web-sdk-container",
+    projectId: "7673348673555775538",
+
+    refreshToken: () => {
+      return Promise.resolve("pat_EY5tthezPiJR9AzoIXAaOzEsk7KYDptaUuZslOrlxbR14vc0VExHXsxLptR7ClUp");
+    },
+
+    theme: "light",
+
+    onNetworkError(payload) {
+      console.error("Coze 网络错误", payload.error);
+    },
+
+    onTokenInvalid() {
+      console.error("Coze Token 无效");
+    }
+  });
+</script>
+
+<script>
+  (() => {
+    const panel = document.getElementById("coze-chat-panel");
+    const launcher = document.getElementById("coze-chat-launcher");
+    const closeButton = document.getElementById("coze-chat-close");
+
+    function setChatOpen(isOpen) {
+      panel.classList.toggle("is-open", isOpen);
+      launcher.classList.toggle("is-hidden", isOpen);
+      launcher.setAttribute("aria-expanded", String(isOpen));
+    }
+
+    launcher.addEventListener("click", () => setChatOpen(true));
+    closeButton.addEventListener("click", () => setChatOpen(false));
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && panel.classList.contains("is-open")) {
+        setChatOpen(false);
+      }
+    });
+  })();
+</script>
+
+
+</body>
+</html>
