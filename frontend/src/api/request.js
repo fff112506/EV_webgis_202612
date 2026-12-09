@@ -12,7 +12,8 @@ request.interceptors.response.use(
   (response) => response.data,
   (error) => {
     if (error.response) {
-      const message = error.response.data?.message || 'Request failed'
+      const detail = error.response.data?.detail
+      const message = error.response.data?.message || (typeof detail === 'string' ? detail : '请求失败，请检查参数或服务状态')
       return Promise.reject(new Error(message))
     }
 

@@ -335,6 +335,7 @@ function openChargingModule(view = 'hotspot') {
     moduleUrl.searchParams.set('tdt', TDT_TOKEN);
 
     const moduleTitles = {
+        'supply-demand': '城市供需栅格分析（研究估算）',
         coverage: '区域充电服务覆盖分析',
         hotspot: '城市充电需求热力分析',
         'scheme-comparison': '智能选址方案多维分析'
@@ -362,26 +363,31 @@ function openChargingModule(view = 'hotspot') {
     }
 }
 
+let chargingStatusCheckId = 0;
+
 async function checkChargingApiStatus() {
     const module = document.getElementById('charging-module');
     const status = document.getElementById('charging-module-status');
     if (!module.classList.contains('is-active')) return;
+    const checkId = ++chargingStatusCheckId;
 
     status.textContent = '正在检查分析服务...';
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
     try {
-        const response = await fetch(`${CHARGING_API_BASE}/api/v1/health`, {
+        const response = await fetch(`${CHARGING_API_BASE}/api/health`, {
             cache: 'no-store',
             signal: controller.signal
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const payload = await response.json();
-        if (payload?.data?.application?.status !== 'up') throw new Error('service unavailable');
-        if (module.classList.contains('is-active')) status.textContent = '分析服务已就绪';
+        if (payload?.status !== 'up') throw new Error('service unavailable');
+        if (checkId === chargingStatusCheckId && module.classList.contains('is-active')) status.textContent = '分析服务已就绪';
     } catch (error) {
-        if (module.classList.contains('is-active')) {
-            status.textContent = '分析服务未启动，请运行 start.ps1 后重试';
+        if (checkId === chargingStatusCheckId && module.classList.contains('is-active')) {
+            status.textContent = error.name === 'AbortError'
+                ? '服务状态检查超时，请稍后重试'
+                : '暂时无法确认服务状态，请检查后端连接';
         }
     } finally {
         clearTimeout(timeoutId);

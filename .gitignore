@@ -8,3 +8,5 @@ __pycache__/
 *.db
 .run/
 logs/
+backend/data/supply_demand_results/
+backend/data/city_water_context.json

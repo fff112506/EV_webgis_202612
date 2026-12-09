@@ -1,6 +1,7 @@
 <template>
   <div class="analysis-shell">
     <nav v-if="!embedded" class="analysis-tabs">
+      <button type="button" :class="{ active: activeView === 'supply-demand' }" @click="activeView = 'supply-demand'">综合供需分析</button>
       <button
         type="button"
         :class="{ active: activeView === 'coverage' }"
@@ -17,7 +18,8 @@
       </button>
     </nav>
 
-    <SchemeComparisonView v-if="activeView === 'scheme-comparison'" />
+    <SupplyDemandView v-if="activeView === 'supply-demand'" />
+    <SchemeComparisonView v-else-if="activeView === 'scheme-comparison'" />
     <CoverageView v-else-if="activeView === 'coverage'" />
     <DemandHotspotView v-else />
   </div>
@@ -29,11 +31,12 @@ import { onMounted, ref } from 'vue'
 import CoverageView from './components/CoverageView.vue'
 import DemandHotspotView from './components/DemandHotspotView.vue'
 import SchemeComparisonView from './components/SchemeComparisonView.vue'
+import SupplyDemandView from './components/SupplyDemandView.vue'
 
 const query = new URLSearchParams(window.location.search)
 const embedded = query.get('embed') === '1'
 const requestedView = query.get('view')
-const supportedViews = new Set(['coverage', 'hotspot', 'scheme-comparison'])
+const supportedViews = new Set(['coverage', 'hotspot', 'scheme-comparison', 'supply-demand'])
 const activeView = ref(supportedViews.has(requestedView) ? requestedView : 'coverage')
 
 onMounted(() => {
