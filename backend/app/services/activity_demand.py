@@ -125,19 +125,24 @@ def allocate(origins, destinations, shares, radius, beta):
     return parts, fallback
 
 
-def activity_demand(db, district_id, cells, populations, request):
+def activity_demand(db, district_id, cells, populations, request, buffer_m=0, boundary=None):
     rows = (
         db.execute(
             text("""
+        WITH scope AS MATERIALIZED (
+            SELECT ST_Transform(ST_Buffer(COALESCE(ST_GeomFromWKB(:boundary,32650),
+                (SELECT ST_Transform(ST_MakeValid(geom),32650)
+                 FROM public.wh_district WHERE id=:district)),:buffer),4326) AS geom
+        )
         SELECT p.id,p.poi_name,p.poi_type,
             ST_X(ST_Transform(p.geom,32650)) AS x,
             ST_Y(ST_Transform(p.geom,32650)) AS y
-        FROM public.charging_demand p, public.wh_district d
-        WHERE d.id=:district AND p.geom IS NOT NULL AND NOT ST_IsEmpty(p.geom)
+        FROM public.charging_demand p CROSS JOIN scope d
+        WHERE p.geom IS NOT NULL AND NOT ST_IsEmpty(p.geom)
             AND ST_Intersects(p.geom,d.geom)
         ORDER BY p.id
     """),
-            {"district": district_id},
+            {"boundary": boundary, "district": district_id, "buffer": buffer_m},
         )
         .mappings()
         .all()
@@ -206,7 +211,10 @@ def activity_demand(db, district_id, cells, populations, request):
         radius_m=request.activity_radius_m,
         distance_beta=request.activity_distance_beta,
         time_basis="calendar_day_average_no_extra_5_over_7",
-        scope_policy="origins_and_destinations_within_selected_district_only",
+        scope_policy=("wuhan_citywide" if district_id == 0 else
+                      "district_and_surrounding_buffer" if buffer_m else
+                      "origins_and_destinations_within_selected_district_only"),
+        scope_buffer_m=buffer_m,
         attraction_basis="equal_100m_category_proxies_no_observed_visits",
         observed=False,
     )

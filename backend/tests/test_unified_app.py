@@ -53,5 +53,8 @@ class UnifiedAppTests(unittest.TestCase):
         for url in ["/", "/analysis/", "/app.js", "/style.css"]:
             self.assertEqual(self.client.get(url).status_code, 200, url)
         self.assertIn("charging-module-frame", self.client.get("/").text)
-        self.assertIn('id="app"', self.client.get("/analysis/").text)
+        for url in ("/analysis/", "/analysis/index.html"):
+            response = self.client.get(url)
+            self.assertIn('id="app"', response.text)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertEqual(self.client.get("/api/does-not-exist").status_code, 404)

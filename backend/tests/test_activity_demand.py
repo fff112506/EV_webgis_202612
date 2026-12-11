@@ -194,13 +194,12 @@ class ActivityDatabaseTests(unittest.TestCase):
             ]
             self.assertAlmostEqual(
                 sum(p["allocated_known_demand"] for p in parts),
-                model["origin_public_demand"],
+                model["selected_district_allocated_known_demand"],
                 places=7,
             )
-            self.assertAlmostEqual(
+            self.assertGreater(
                 model["origin_public_demand"],
-                result["statistics"]["population_in_grids"] * 0.05 * 0.2,
-                places=7,
+                model["selected_district_allocated_known_demand"],
             )
             for p in parts:
                 if p["grid_population"] is None:
@@ -227,11 +226,13 @@ class ActivityDatabaseTests(unittest.TestCase):
                 model["origin_public_demand"] * 0.6,
                 places=7,
             )
-            self.assertEqual(
-                [p["supply"] for p in parts],
-                [
-                    f["properties"]["supply"]
-                    for f in other["geojson"]["features"]
-                    if f["properties"]["status"] != "water"
-                ],
-            )
+            for task in (result, other):
+                stations = [f["properties"] for f in task["stations"]["features"]]
+                self.assertTrue(all(s["allocated_sessions"] <= s["capacity"] + 1e-7 for s in stations))
+                self.assertGreater(task["network"]["assigned_outside_district"], 0)
+                self.assertAlmostEqual(
+                    sum(p["properties"]["supply"] or 0 for p in task["geojson"]["features"])
+                    + task["network"]["assigned_outside_district"],
+                    task["network"]["assigned_sessions"],
+                    places=6,
+                )

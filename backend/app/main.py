@@ -2,6 +2,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from legacy.main import router as legacy_router
 
@@ -58,6 +59,14 @@ def application_health() -> dict:
 
 frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if frontend_dist.is_dir():
+    @app.get("/analysis/", include_in_schema=False)
+    @app.get("/analysis/index.html", include_in_schema=False)
+    def analysis_page() -> FileResponse:
+        return FileResponse(
+            frontend_dist / "analysis" / "index.html",
+            headers={"Cache-Control": "no-store"},
+        )
+
     app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")
 else:
 

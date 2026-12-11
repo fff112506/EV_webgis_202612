@@ -7,6 +7,7 @@ const n = value => value == null ? '—' : Number(value).toLocaleString('zh-CN',
   <section v-if="result?.activity_model" class="activity-evidence">
     <h2>{{selected?'本格需求构成':'活动需求与总量核验'}}</h2>
     <p>单位：次/天；居民与到访分配同一份日均需求，不重复新增。</p>
+    <p>本次活动 POI 搜索半径 {{n(result.activity_model.radius_m / 1000)}} 公里；{{result.network ? '到站驾车阈值 '+n(result.network.drive_time_minutes)+' 分钟。' : '到站距离采用旧版口径。'}}</p>
     <template v-if="selected && selected.status!=='water'">
       <dl><template v-for="(name,key) in names" :key="key"><dt>{{name}}</dt><dd>{{n(selected['demand_'+key])}}</dd></template><dt>保留在来源格的未分配份额</dt><dd>{{n(selected.retained_at_origin)}}</dd><dt>本格综合需求</dt><dd>{{n(selected.demand)}}</dd><dt>已知分量合计</dt><dd>{{n(selected.allocated_known_demand)}}</dd></dl>
       <p v-if="selected.demand_complete===false">本格源人口缺失，已知分量仅为下界，总需求仍为数据不足。</p>
@@ -15,7 +16,7 @@ const n = value => value == null ? '—' : Number(value).toLocaleString('zh-CN',
     <template v-else-if="!selected">
       <dl><dt>来源公共需求总量</dt><dd>{{n(result.activity_model.origin_public_demand)}}</dd><dt>已分配已知总量</dt><dd>{{n(result.activity_model.allocated_known_demand)}}</dd><dt>守恒误差</dt><dd>{{n(result.activity_model.conservation_error)}}</dd><dt>分到人口缺失格的已知量</dt><dd>{{n(result.activity_model.allocated_to_missing_population_grids)}}</dd><dt>缺目的地而留在来源格</dt><dd>{{n(result.activity_model.retained_at_origin)}}</dd><dt>原始POI／目的地代理</dt><dd>{{n(result.activity_model.source_poi_count)}}／{{n(result.activity_model.destination_proxy_count)}}</dd></dl>
       <p v-for="(name,key) in names" :key="key">{{name}}：{{n(result.activity_model.shares[key]*100)}}%；已知分量 {{n(result.statistics.demand_components?.[key])}}次/天。</p>
-      <p>同类100米POI单元等吸引力，停车场不额外加需求。参数未校准；所选区内分配，不含跨区流动。</p>
+      <p>同类100米POI单元等吸引力，停车场不额外加需求。{{result.district.id===0?'各区需求在武汉全域内统一分配。':result.network?'上方总量按所选区及周边3公里核验，分项统计仅覆盖所选区。':'旧任务仅在所选区内分配。'}}</p>
       <p>现有POI带有站点关联字段，可能偏向已建站周边；未收录POI不等于没有到访需求，需核验数据覆盖。</p>
     </template>
   </section>

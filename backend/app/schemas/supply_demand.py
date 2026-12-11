@@ -20,7 +20,7 @@ class ActivityShares(BaseModel):
 class SupplyDemandRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
-    district_id: int = Field(gt=0)
+    district_id: int = Field(ge=0, description="0 表示武汉全域")
     demand_model: Literal["activity", "resident_legacy"] = "activity"
     activity_scenario: Literal["weekday", "weekend", "weekly_average"] = (
         "weekly_average"
@@ -29,7 +29,8 @@ class SupplyDemandRequest(BaseModel):
     activity_radius_m: float = Field(default=5000, ge=500, le=20000)
     activity_distance_beta: float = Field(default=2, ge=0.5, le=4)
     grid_size: Literal[100, 250, 500, 1000] = 500
-    capacity_scenario: Literal["conservative", "baseline", "optimistic"] = "baseline"
+    drive_time_minutes: float = Field(default=10, ge=1, le=20)
+    capacity_scenario: Literal["reduced", "conservative", "baseline", "optimistic"] = "baseline"
     custom_capacity_per_station_day: float | None = Field(default=None, gt=0, le=100000)
     internal_charging_share: float = Field(default=0, ge=0, le=1)
     population_method: Literal["raster", "building"] = "raster"
@@ -43,3 +44,9 @@ class SupplyDemandRequest(BaseModel):
         le=100000,
         description="高需求分界，次/平方公里/天；按完整规则网格面积标准化，默认值为待校准的研究设定",
     )
+
+    @model_validator(mode="after")
+    def city_grid_size(self):
+        if self.district_id == 0 and self.grid_size != 1000:
+            raise ValueError("武汉全域分析使用1000米网格")
+        return self
