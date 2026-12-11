@@ -59,6 +59,10 @@ def application_health() -> dict:
 
 frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if frontend_dist.is_dir():
+    @app.get("/", include_in_schema=False)
+    def main_page() -> FileResponse:
+        return FileResponse(frontend_dist / "index.html", headers={"Cache-Control": "no-store"})
+
     @app.get("/analysis/", include_in_schema=False)
     @app.get("/analysis/index.html", include_in_schema=False)
     def analysis_page() -> FileResponse:

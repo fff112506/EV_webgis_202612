@@ -332,15 +332,21 @@ function openChargingModule(view = 'hotspot') {
     moduleUrl.searchParams.set('embed', '1');
     moduleUrl.searchParams.set('view', view);
     moduleUrl.searchParams.set('api', CHARGING_API_BASE);
-    moduleUrl.searchParams.set('tdt', TDT_TOKEN);
+    if (view !== 'supply-demand') moduleUrl.searchParams.set('tdt', TDT_TOKEN);
 
     const moduleTitles = {
-        'supply-demand': '城市供需栅格分析（研究估算）',
+        'supply-demand': '城市充电供需分析',
         coverage: '区域充电服务覆盖分析',
         hotspot: '城市充电需求热力分析',
         'scheme-comparison': '智能选址方案多维分析'
     };
     title.textContent = moduleTitles[view] || '充电设施空间分析';
+    const supplyEntry = document.getElementById('supply-demand-menu');
+    if (view === 'supply-demand') {
+        supplyEntry?.setAttribute('aria-current', 'page');
+    } else {
+        supplyEntry?.removeAttribute('aria-current');
+    }
     status.textContent = '正在连接分析服务...';
 
     document.getElementById('cesiumContainer').style.display = 'none';
@@ -395,6 +401,7 @@ async function checkChargingApiStatus() {
 }
 
 function closeChargingModule() {
+    document.getElementById('supply-demand-menu')?.removeAttribute('aria-current');
     const module = document.getElementById('charging-module');
     module.classList.remove('is-active');
     module.setAttribute('aria-hidden', 'true');
@@ -1739,8 +1746,11 @@ window.addEventListener('message', (event) => {
     }
 });
 
-if (new URLSearchParams(window.location.search).get('view') === 'temporal') {
+const initialView = new URLSearchParams(window.location.search).get('view');
+if (initialView === 'temporal') {
     setTimeout(openSpatiotemporalModule, 0);
+} else if (initialView === 'supply-demand') {
+    setTimeout(() => openChargingModule('supply-demand'), 0);
 }
 
 // ==========================================

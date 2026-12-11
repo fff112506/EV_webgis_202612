@@ -83,10 +83,13 @@
                     <a href="#" onclick="openChargingModule('hotspot'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>需求热力分布</span></a>
                     <a href="#" onclick="openSpatiotemporalModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>时空演化推演</span></a>
                     <a href="#" onclick="openChargingModule('coverage'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>服务圈与盲区</span></a>
-                    <a href="#" onclick="openChargingModule('supply-demand'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>城市供需栅格分析</span></a>
                     <a href="#" onclick="openOperationsModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-activity"></use></svg><span>充电桩运营态势分析</span></a>
                 </div>
             </div>
+            <a id="supply-demand-menu" class="menu-btn" href="/analysis/?view=supply-demand"
+                onclick="if (typeof openChargingModule === 'function' && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { openChargingModule('supply-demand'); return false; }">
+                <svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span class="menu-label">城市充电供需分析</span>
+            </a>
             <button class="menu-btn" onclick="openSelectionSidebar()"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-pin"></use></svg><span class="menu-label">新建选址方案</span></button>
             <button class="menu-btn" onclick="openChargingModule('scheme-comparison')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-layers"></use></svg><span class="menu-label">智能选址方案多维分析</span></button>
         </div>
@@ -712,7 +715,7 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20260811-analysis-recovery"></script>
+    <script src="/app.js?v=20261212-supply-demand-home"></script>
     
 <!-- Coze 智能体显示位置 -->
 <button

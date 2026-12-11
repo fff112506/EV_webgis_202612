@@ -22,6 +22,8 @@ body { overflow: hidden; background: #000; }
     display: inline-flex; align-items: center; gap: 7px; padding: 8px 16px; cursor: pointer; border-radius: 4px; transition: 0.3s;
 }
 .menu-btn:hover { border: 1px solid #00E5FF; color: #00E5FF; background: rgba(0, 229, 255, 0.1); }
+#supply-demand-menu { text-decoration: none; }
+#supply-demand-menu[aria-current="page"] { border-color: currentColor; }
 .nav-icon-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
 .nav-icon { width: 15px; height: 15px; flex: 0 0 15px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
 .menu-label { white-space: nowrap; }

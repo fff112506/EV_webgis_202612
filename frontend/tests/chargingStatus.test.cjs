@@ -7,6 +7,35 @@ const code = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
 const start = code.indexOf('let chargingStatusCheckId = 0;');
 const end = code.indexOf('function closeChargingModule()', start);
 
+test('the main website opens supply-demand analysis in its existing frame', () => {
+    const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+    assert.match(html, /id="supply-demand-menu"[^>]+href="\/analysis\/\?view=supply-demand"/);
+    const elements = new Map();
+    const getElementById = id => {
+        if (!elements.has(id)) elements.set(id, {
+            dataset: {}, style: {}, classList: new Set(),
+            setAttribute(name, value) { this[name] = value; },
+        });
+        return elements.get(id);
+    };
+    const context = vm.createContext({
+        URL,
+        CHARGING_FRONTEND_BASE: 'http://localhost:8000/analysis/',
+        CHARGING_API_BASE: 'http://localhost:8000',
+        closeSpatiotemporalModule() {}, closeOperationsModule() {},
+        closeDataInputModule() {}, closeStorageModule() {}, closeSelectionSidebar() {},
+        document: { getElementById, querySelectorAll: () => [] },
+    });
+    vm.runInContext(code.slice(code.indexOf('function openChargingModule('), start), context);
+    context.openChargingModule('supply-demand');
+    const mounted = new URL(getElementById('charging-module-frame').src);
+    assert.equal(mounted.pathname, '/analysis/');
+    assert.equal(mounted.searchParams.get('embed'), '1');
+    assert.equal(mounted.searchParams.get('view'), 'supply-demand');
+    assert.ok(getElementById('charging-module').classList.has('is-active'));
+    assert.equal(getElementById('supply-demand-menu')['aria-current'], 'page');
+});
+
 function setup(fetch) {
     const status = { textContent: '' };
     const context = vm.createContext({
