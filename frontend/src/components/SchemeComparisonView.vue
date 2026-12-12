@@ -82,21 +82,10 @@
               <div class="scheme-option-copy">
                 <strong>{{ item.scheme_name }}</strong>
                 <span>{{ modelDisplayName(item.model_type) }}</span>
-                <div class="decision-summary">
-                  <div class="decision-summary-head">
-                    <span>{{ decisionSummary(item).positioning }}</span>
-                    <b>{{ decisionSummary(item).recommendationLevel }}</b>
-                  </div>
-                  <small v-if="decisionSummary(item).advantages.length" class="decision-advantage">
-                    优势：{{ decisionSummary(item).advantages.join('；') }}
-                  </small>
-                  <small v-if="decisionSummary(item).disadvantages.length" class="decision-disadvantage">
-                    不足：{{ decisionSummary(item).disadvantages.join('；') }}
-                  </small>
-                </div>
+                <b v-if="item.libraryScore != null" class="scheme-stars">{{ decisionSummary(item).recommendationLevel }}</b>
               </div>
               <div class="scheme-score">
-                <b :title="schemeScoreTitle(item)">{{ formatSchemeScore(item) }}</b>
+                <b title="方案库评分，独立于本次勾选">{{ formatScore(item.libraryScore) }}</b>
                 <small>分</small>
               </div>
             </label>
@@ -166,6 +155,7 @@
             </div>
           </div>
 
+          <p v-if="usesPoiDemandProxy" class="decision-note">按各方案的直线服务半径评估，现有需求 POI 每处按 1 计。</p>
           <div class="metric-card" title="覆盖率越高，方案覆盖的需求点比例越大">
             <div class="metric-title">空间覆盖能力</div>
             <div class="metric-rows">
@@ -350,17 +340,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
-import Feature from '@supermapgis/iclient-ol/node_modules/ol/Feature.js'
-import GeoJSON from '@supermapgis/iclient-ol/node_modules/ol/format/GeoJSON.js'
-import Point from '@supermapgis/iclient-ol/node_modules/ol/geom/Point.js'
-import Map from '@supermapgis/iclient-ol/node_modules/ol/Map.js'
-import TileLayer from '@supermapgis/iclient-ol/node_modules/ol/layer/Tile.js'
-import VectorLayer from '@supermapgis/iclient-ol/node_modules/ol/layer/Vector.js'
-import VectorSource from '@supermapgis/iclient-ol/node_modules/ol/source/Vector.js'
-import View from '@supermapgis/iclient-ol/node_modules/ol/View.js'
-import { Tianditu } from '@supermapgis/iclient-ol/mapping/Tianditu.js'
-import { transform } from '@supermapgis/iclient-ol/node_modules/ol/proj.js'
-import { Circle as CircleStyle, Fill, Icon, Stroke, Style } from '@supermapgis/iclient-ol/node_modules/ol/style.js'
+import Feature from 'ol/Feature.js'
+import GeoJSON from 'ol/format/GeoJSON.js'
+import Point from 'ol/geom/Point.js'
+import OlMap from 'ol/Map.js'
+import VectorLayer from 'ol/layer/Vector.js'
+import VectorSource from 'ol/source/Vector.js'
+import View from 'ol/View.js'
+import { createTiandituLayers } from '../tianditu.js'
+import { createWuhanBoundaryLayer } from '../wuhan-boundary.js'
+import { transform } from 'ol/proj.js'
+import { Circle as CircleStyle, Fill, Icon, Stroke, Style } from 'ol/style.js'
 
 import { compareSitingSchemes, deleteSitingScheme, getSitingSchemeAnalysis, getSitingSchemes } from '../api/siting'
 
@@ -377,24 +367,17 @@ interface SchemeItem {
   total_cost: number
   fairness_index: number | null
   created_at?: string
+  libraryScore: number | null
   compareScore?: number | null
-  decision_summary?: {
-    recommendationLevel?: string
-    positioning?: string
-    advantages?: string[]
-    disadvantages?: string[]
-  }
 }
 
 interface CompareMeta {
   method: string
-  weights: Record<string, number>
-  consistencyRatio: number | null
-  consistencyPassed: boolean
   bestSchemeId: number | null
 }
 
 interface ResultSummary {
+  demandSource?: string
   coverage: number
   distance: number
   maxDistance: number
@@ -435,7 +418,7 @@ interface MapTheme {
 }
 
 interface MapContext {
-  map: Map
+  map: OlMap
   serviceLayer: VectorLayer<any>
   demandLayer: VectorLayer<any>
   lineLayer: VectorLayer<any>
@@ -445,8 +428,6 @@ interface MapContext {
 
 const MAP_PROJECTION = 'EPSG:3857'
 const DATA_PROJECTION = 'EPSG:4326'
-const query = new URLSearchParams(window.location.search)
-const TIANDITU_KEY = query.get('tdt') || import.meta.env.VITE_TIANDITU_KEY || 'e8180456508075796e0aacfd2517137c'
 const geojson = new GeoJSON()
 const tabs = [
   { key: 'coverage', label: '覆盖能力分析' },
@@ -495,15 +476,13 @@ const compareMetrics = reactive<Record<number, {
   coverage: number
   distance: number
   cost: number
-  costScore?: number
+  indicatorScores: (number | null)[]
 }>>({})
 const compareMeta = ref<CompareMeta>({
-  method: 'AHP',
-  weights: {},
-  consistencyRatio: null,
-  consistencyPassed: true,
+  method: '',
   bestSchemeId: null,
 })
+let comparisonVersion = 0
 
 let mapAContext: MapContext | null = null
 let mapBContext: MapContext | null = null
@@ -545,6 +524,9 @@ const recommendedLabel = computed(() => {
 })
 
 const hasRecommendation = computed(() => Boolean(getBestScheme()))
+const usesPoiDemandProxy = computed(() =>
+  [resultA.value, resultB.value].some(result => result?.summary.demandSource === 'charging_demand'),
+)
 
 
 
@@ -604,11 +586,8 @@ const summaryText = computed(() => {
   }
 
   const loser = winner.scheme_id === schemeA.value.scheme_id ? schemeB.value : schemeA.value
-  const consistencyText =
-    compareMeta.value.consistencyRatio == null
-      ? ''
-      : `，一致性比率 CR=${compareMeta.value.consistencyRatio.toFixed(4)}${compareMeta.value.consistencyPassed ? '，通过一致性检验' : '，未通过一致性检验'}`
-  return `${winner.scheme_name} 在 ${compareMeta.value.method} 综合评分上优于 ${loser?.scheme_name || '另一方案'}。当前更适合作为优先推进方案，建议重点关注其覆盖率、平均服务距离与投资成本之间的综合平衡${consistencyText}。`
+  const method = compareMeta.value.method ? `（${compareMeta.value.method}）` : ''
+  return `${winner.scheme_name}的综合评分${method}高于${loser?.scheme_name || '另一方案'}。`
 })
 
 function modelDisplayName(modelType?: string) {
@@ -665,65 +644,11 @@ function metricRatio(value?: number | null) {
 }
 
 function formatScore(value?: number | null) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return '--'
-  return numeric.toFixed(1)
-}
-
-function inverseMetricScore(value?: number | null, reference = 1) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric) || reference <= 0) return 0
-  return Math.max(0, Math.min(100, (1 - numeric / reference) * 100))
-}
-
-// Keep the backend score as the decision basis, and use a monotonic display
-// transform so a low raw score is easier to read without changing ranking.
-const DISPLAY_SCORE_BASE = 60
-const DISPLAY_SCORE_WEIGHT = 0.4
-
-function rawSchemeScore(item: SchemeItem) {
-  if (item.compareScore != null && Number.isFinite(Number(item.compareScore))) {
-    return Number(item.compareScore)
-  }
-  const fallback = Number(buildSchemeFallbackScore(item))
-  return Number.isFinite(fallback) ? fallback : null
-}
-
-function presentationScore(value?: number | null) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return null
-  return Math.max(0, Math.min(100, DISPLAY_SCORE_BASE + numeric * DISPLAY_SCORE_WEIGHT))
+  return firstFiniteNumber(value)?.toFixed(1) ?? '--'
 }
 
 function formatSchemeScore(item: SchemeItem) {
-  return formatScore(presentationScore(rawSchemeScore(item)))
-}
-
-function schemeScoreTitle(item: SchemeItem) {
-  const raw = rawSchemeScore(item)
-  if (raw == null) return '等待动态综合评分'
-  return `展示分 ${formatScore(presentationScore(raw))}；真实综合决策分 ${formatScore(raw)}`
-}
-
-function buildSchemeFallbackScore(item: SchemeItem) {
-  const displayMetrics = displaySchemeMetrics(item)
-  const coverageScore = Math.max(0, Math.min(100, Number(displayMetrics.coverage || 0) / 0.4 * 100))
-  const serviceEfficiencyScore = Math.max(0, Math.min(100, (1 - Number(displayMetrics.distance || 0) / 5000) * 100))
-  const balanceScore = metricRatio(item.fairness_index) * 100
-  const costScore = Math.max(0, Math.min(100, (1 - Number(displayMetrics.cost || 0) / 80000000) * 100))
-
-  const weights = compareMeta.value.weights
-  const coverageWeight = Number(weights.coverage ?? 0.4668)
-  const efficiencyWeight = Number(weights.service_efficiency ?? 0.2771)
-  const balanceWeight = Number(weights.spatial_balance ?? 0.1601)
-  const costWeight = Number(weights.cost ?? 0.096)
-
-  return (
-    coverageScore * coverageWeight +
-    serviceEfficiencyScore * efficiencyWeight +
-    balanceScore * balanceWeight +
-    costScore * costWeight
-  )
+  return formatScore(item.compareScore)
 }
 
 function emptyFeatureCollection() {
@@ -919,15 +844,11 @@ function createMapContext(container: HTMLElement, theme: MapTheme) {
     }),
   })
 
-  const map = new Map({
+  const map = new OlMap({
     target: container,
     layers: [
-      new TileLayer({
-        source: new Tianditu({ layerType: 'vec', key: TIANDITU_KEY, projection: MAP_PROJECTION }),
-      }),
-      new TileLayer({
-        source: new Tianditu({ layerType: 'cva', key: TIANDITU_KEY, projection: MAP_PROJECTION }),
-      }),
+      ...createTiandituLayers(),
+      createWuhanBoundaryLayer(MAP_PROJECTION),
       serviceLayer,
       demandLayer,
       lineLayer,
@@ -1035,7 +956,7 @@ function normalizeSchemeItem(item: any): SchemeItem {
     total_cost: Number(item.total_cost ?? 0),
     fairness_index: item.fairness_index == null ? null : Number(item.fairness_index),
     created_at: item.created_at,
-    decision_summary: item.decision_summary || item.decisionSummary,
+    libraryScore: firstFiniteNumber(item.library_score),
     compareScore: null,
   }
 }
@@ -1100,6 +1021,7 @@ function normalizeAnalysisResult(scheme: SchemeItem, payload: any): SolutionResu
       assignment_lines: normalizeFeatureCollection(payload?.map_result?.assignment_lines),
     },
     summary: {
+      demandSource: coverageInfo.demand_source,
       coverage,
       distance,
       maxDistance: Number(efficiencyInfo.maximum_distance ?? scheme.maximum_distance ?? 0),
@@ -1171,51 +1093,16 @@ function displaySchemeMetrics(scheme: SchemeItem) {
 }
 
 function decisionSummary(scheme: SchemeItem) {
-  if (scheme.decision_summary) {
-    return {
-      recommendationLevel: scheme.decision_summary.recommendationLevel || '★★★☆☆',
-      positioning: scheme.decision_summary.positioning || '综合规划方案',
-      advantages: scheme.decision_summary.advantages || [],
-      disadvantages: scheme.decision_summary.disadvantages || [],
-    }
-  }
-
-  const metrics = displaySchemeMetrics(scheme)
-  const selected = selectedSchemes.value
-  const peerMetrics = selected
-    .filter((item) => item.scheme_id !== scheme.scheme_id)
-    .map((item) => displaySchemeMetrics(item))
-  const peers = peerMetrics.length ? peerMetrics : schemes.value
-    .filter((item) => item.scheme_id !== scheme.scheme_id)
-    .map((item) => displaySchemeMetrics(item))
-  const advantages: string[] = []
-  const disadvantages: string[] = []
-  const betterCoverage = peers.length === 0 || peers.every((peer) => metrics.coverage >= peer.coverage)
-  const betterDistance = peers.length === 0 || peers.every((peer) => metrics.distance <= peer.distance)
-  const betterCost = peers.length === 0 || peers.every((peer) => metrics.cost <= peer.cost)
-
-  if (betterCoverage) advantages.push('覆盖需求能力较强')
-  if (betterDistance) advantages.push('平均服务距离较低')
-  if (betterCost) advantages.push('投资规模较低')
-  if (!betterCoverage) disadvantages.push('覆盖范围相对有限')
-  if (!betterDistance) disadvantages.push('平均服务距离相对较高')
-  if (!betterCost) disadvantages.push('投资规模相对较高')
-
-  const score = Number(presentationScore(rawSchemeScore(scheme)) ?? 0)
-  const stars = score >= 85 ? '★★★★★' : score >= 70 ? '★★★★☆' : score >= 55 ? '★★★☆☆' : score >= 40 ? '★★☆☆☆' : '★☆☆☆☆'
   const positioningMap: Record<string, string> = {
     p_median: '距离优化方案',
     mclp: '最大覆盖方案',
     k_center: '最远距离控制方案',
     kmeans: '空间聚类布局方案',
   }
-
-  return {
-    recommendationLevel: stars,
-    positioning: positioningMap[scheme.model_type] || '综合规划方案',
-    advantages: advantages.slice(0, 2),
-    disadvantages: disadvantages.slice(0, 2),
-  }
+  const positioning = positioningMap[scheme.model_type] || modelDisplayName(scheme.model_type)
+  const score = scheme.libraryScore
+  const stars = score == null ? '待评价' : score >= 85 ? '★★★★★' : score >= 70 ? '★★★★☆' : score >= 55 ? '★★★☆☆' : score >= 40 ? '★★☆☆☆' : '★☆☆☆☆'
+  return { recommendationLevel: stars, positioning }
 }
 
 async function loadSchemes() {
@@ -1223,7 +1110,7 @@ async function loadSchemes() {
   pageError.value = ''
 
   try {
-    const response = await getSitingSchemes()
+    const response = await getSitingSchemes({ include_scores: true })
     const list = Array.isArray(response?.data?.schemes) ? response.data.schemes : []
     schemes.value = list.map(normalizeSchemeItem)
     selectedIds.value = schemes.value.slice(0, 2).map((item) => item.scheme_id)
@@ -1244,77 +1131,68 @@ async function ensureResult(scheme: SchemeItem) {
   resultMap[scheme.scheme_id] = normalizeAnalysisResult(scheme, payload)
 }
 
-async function syncComparisonScores() {
-  if (selectedIds.value.length < 2) {
-    compareMeta.value = {
-      method: 'AHP',
-      weights: {},
-      consistencyRatio: null,
-      consistencyPassed: true,
-      bestSchemeId: null,
-    }
-    schemes.value = schemes.value.map((item) => ({ ...item, compareScore: item.compareScore ?? null }))
-    return
-  }
-
+async function syncComparisonScores(schemeIds: number[], version: number) {
+  if (schemeIds.length < 2) return
   try {
-    const response = await compareSitingSchemes({ scheme_ids: selectedIds.value.slice(0, 2) })
+    const response = await compareSitingSchemes({ scheme_ids: schemeIds })
+    if (version !== comparisonVersion) return
     const compared = Array.isArray(response?.data?.schemes) ? response.data.schemes : []
     compareMeta.value = {
-      method: response?.data?.score_method || response?.data?.ahp?.method || 'AHP',
-      weights: response?.data?.weights || response?.data?.ahp?.weights || {},
-      consistencyRatio: Number.isFinite(Number(response?.data?.ahp?.consistency?.cr))
-        ? Number(response.data.ahp.consistency.cr)
-        : null,
-      consistencyPassed: Boolean(response?.data?.ahp?.consistency?.passed ?? true),
+      method: response?.data?.score_method || '',
       bestSchemeId: Number(response?.data?.best_scheme?.scheme_id || 0) || null,
     }
     const scoreMap = new Map<number, number | null>()
     compared.forEach((item: any) => {
       const schemeId = Number(item.scheme_id)
-      // Prefer the backend's dynamic-policy final score. The metrics field is
-      // retained only for compatibility with older comparison responses.
-      const rawScore = item.final_score ?? item.metrics?.comprehensive_score
-      scoreMap.set(
-        schemeId,
-        rawScore === null || rawScore === undefined || rawScore === ''
-          ? null
-          : Number(rawScore),
-      )
+      scoreMap.set(schemeId, firstFiniteNumber(item.final_score))
+      const breakdown = item.metrics?.score_breakdown
       compareMetrics[schemeId] = {
         coverage: Number(item.metrics?.demand_coverage_rate ?? item.metrics?.coverage_rate ?? 0),
         distance: Number(item.metrics?.average_service_distance ?? item.metrics?.average_distance ?? 0),
         cost: Number(item.metrics?.estimated_investment ?? item.metrics?.total_cost ?? 0),
-        costScore: Number(item.metrics?.score_breakdown?.cost),
+        indicatorScores: ['coverage', 'service_efficiency', 'spatial_balance', 'cost']
+          .map(key => firstFiniteNumber(breakdown?.[key])),
       }
     })
     schemes.value = schemes.value.map((item) => ({
       ...item,
-      compareScore: scoreMap.has(item.scheme_id) ? scoreMap.get(item.scheme_id)! : item.compareScore ?? null,
+      compareScore: scoreMap.get(item.scheme_id) ?? null,
     }))
-  } catch {}
+  } catch (error: any) {
+    if (version === comparisonVersion) pageError.value = error?.message || '方案对比评分加载失败'
+  }
 }
 
 async function syncSelectedSchemes() {
-  if (!selectedSchemes.value.length) {
+  const version = ++comparisonVersion
+  const selected = selectedSchemes.value.slice(0, 2)
+  compareMeta.value = { method: '', bestSchemeId: null }
+  schemes.value = schemes.value.map(item => ({ ...item, compareScore: null }))
+  pageError.value = ''
+  if (!selected.length) {
     setMapResult(mapAContext, null)
     setMapResult(mapBContext, null)
     renderCharts()
     return
   }
 
-  pageError.value = ''
-
   try {
-    await Promise.all(selectedSchemes.value.slice(0, 2).map((item) => ensureResult(item)))
-    await syncComparisonScores()
+    const analyses = await Promise.allSettled(selected.map(item => ensureResult(item)))
+    if (version !== comparisonVersion) return
     setMapResult(mapAContext, resultA.value)
     setMapResult(mapBContext, resultB.value)
     if (resultA.value) fitMapToResult(mapAContext, resultA.value)
     if (resultB.value) fitMapToResult(mapBContext, resultB.value)
     renderCharts()
+    const failure = analyses.find((analysis) => analysis.status === 'rejected')
+    if (failure?.status === 'rejected') {
+      pageError.value = failure.reason?.message || '方案分析结果加载失败'
+      return
+    }
+    await syncComparisonScores(selected.map(item => item.scheme_id), version)
+    if (version === comparisonVersion) renderCharts()
   } catch (error: any) {
-    pageError.value = error?.message || '方案分析结果加载失败'
+    if (version === comparisonVersion) pageError.value = error?.message || '方案分析结果加载失败'
   }
 }
 
@@ -1380,13 +1258,6 @@ async function removeSelectedSchemes() {
     }
     if (!schemes.value.length) {
       manageMode.value = false
-      compareMeta.value = {
-        method: 'AHP',
-        weights: {},
-        consistencyRatio: null,
-        consistencyPassed: true,
-        bestSchemeId: null,
-      }
     }
   } catch (error: any) {
     pageError.value = error?.message || '批量删除历史方案失败'
@@ -1431,65 +1302,9 @@ async function ensureECharts() {
 }
 
 function radarValues(result: SolutionResult | null, score?: number | null) {
-  if (!result) return [0, 0, 0, 0, 0]
-  const fallbackScore = buildAhpFallbackScore(result)
-  return [
-    Math.max(0, Math.min(100, metricRatio(result.summary.coverage) * 100)),
-    // Keep the radar axis consistent with the AHP distance benchmark: 5000 m.
-    inverseMetricScore(result.summary.distance, 5000),
-    Math.max(0, Math.min(100, metricRatio(result.summary.balance) * 100)),
-    costRadarScore(result),
-    Math.max(0, Math.min(100, Number(presentationScore(score ?? fallbackScore) ?? 0))),
-  ]
-}
-
-function costRadarScore(result: SolutionResult) {
-  const backendScore = Number(compareMetrics[result.id]?.costScore)
-  if (Number.isFinite(backendScore)) {
-    return Math.max(0, Math.min(100, backendScore))
-  }
-
-  // Historical results may not have score_breakdown. Compare costs only
-  // within the two visible schemes instead of using an unrelated fixed cap.
-  const activeResults = [resultA.value, resultB.value].filter(Boolean) as SolutionResult[]
-  const costs = activeResults
-    .map((item) => Number(item.summary.cost))
-    .filter((value) => Number.isFinite(value) && value >= 0)
-  if (!costs.length || !Number.isFinite(Number(result.summary.cost))) return 0
-
-  const minCost = Math.min(...costs)
-  const maxCost = Math.max(...costs)
-  if (maxCost === minCost) return 100
-
-  return Math.max(0, Math.min(100,
-    100 - ((Number(result.summary.cost) - minCost) / (maxCost - minCost)) * 100,
-  ))
-}
-
-function buildAhpFallbackScore(result: SolutionResult | null) {
-  if (!result) return 0
-
-  const activeResults = [resultA.value, resultB.value].filter(Boolean) as SolutionResult[]
-  const maxDistance = Math.max(...activeResults.map((item) => Number(item.summary.distance || 0)), 1)
-  const maxCost = Math.max(...activeResults.map((item) => Number(item.summary.cost || 0)), 1)
-
-  const coverageScore = metricRatio(result.summary.coverage) * 100
-  const serviceEfficiencyScore = inverseMetricScore(result.summary.distance, maxDistance)
-  const balanceScore = metricRatio(result.summary.balance) * 100
-  const costScore = inverseMetricScore(result.summary.cost, maxCost)
-
-  const weights = compareMeta.value.weights
-  const coverageWeight = Number(weights.coverage ?? 0.4668)
-  const efficiencyWeight = Number(weights.service_efficiency ?? 0.2771)
-  const balanceWeight = Number(weights.spatial_balance ?? 0.1601)
-  const costWeight = Number(weights.cost ?? 0.096)
-
-  return (
-    coverageScore * coverageWeight +
-    serviceEfficiencyScore * efficiencyWeight +
-    balanceScore * balanceWeight +
-    costScore * costWeight
-  )
+  if (!result || score == null) return []
+  const indicators = compareMetrics[result.id]?.indicatorScores
+  return indicators ? [...indicators, score] : []
 }
 
 function renderRadar() {
@@ -1726,7 +1541,6 @@ onMounted(async () => {
   }
 
   await loadSchemes()
-  await syncSelectedSchemes()
   nextTick(() => {
     renderCharts()
     resizeVisuals()
@@ -2059,50 +1873,11 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
-.decision-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 3px 0;
-  padding: 5px 7px;
-  border-radius: 7px;
-  background: rgba(37, 99, 235, 0.045);
-}
-
-.decision-summary-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.decision-summary-head span {
-  overflow: hidden;
-  color: var(--blue);
-  font-size: 10px;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.decision-summary-head b {
+.scheme-stars {
   color: #f59e0b;
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 1px;
   white-space: nowrap;
-}
-
-.decision-summary small {
-  font-size: 10px;
-  line-height: 1.4;
-}
-
-.decision-advantage {
-  color: #15803d;
-}
-
-.decision-disadvantage {
-  color: #b45309;
 }
 
 .scheme-score {
@@ -2752,25 +2527,6 @@ onBeforeUnmount(() => {
 
 .scheme-option.active {
   background: linear-gradient(90deg, rgba(37, 99, 235, 0.1), rgba(37, 99, 235, 0));
-}
-
-.decision-summary {
-  margin-top: 8px;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.decision-summary-head span {
-  font-size: 11px;
-}
-
-.decision-summary-head b {
-  font-size: 11px;
-}
-
-.decision-summary small {
-  font-size: 10px;
 }
 
 .center-panel {
@@ -4554,11 +4310,6 @@ onBeforeUnmount(() => {
   line-height: 1.35 !important;
 }
 
-.left-panel .decision-summary {
-  margin: 3px 0 !important;
-  padding: 4px 6px !important;
-}
-
 .left-panel .scheme-score {
   top: 42px !important;
   right: 7px !important;
@@ -4969,6 +4720,7 @@ onBeforeUnmount(() => {
 .map-floating-legend-b {
   right: 12px !important;
   left: auto !important;
+  bottom: 30px !important;
 }
 
 .map-floating-legend strong {
@@ -5087,22 +4839,6 @@ onBeforeUnmount(() => {
 .left-panel .scheme-option-copy span {
   font-size: 14px !important;
   line-height: 1.35 !important;
-}
-
-.left-panel .decision-summary {
-  margin: 5px 0 !important;
-  padding: 6px 8px !important;
-}
-
-.left-panel .decision-summary-head span,
-.left-panel .decision-summary-head b {
-  font-size: 12px !important;
-  line-height: 1.35 !important;
-}
-
-.left-panel .decision-summary small {
-  font-size: 12px !important;
-  line-height: 1.42 !important;
 }
 
 .left-panel .scheme-metrics span,
@@ -5523,7 +5259,6 @@ onBeforeUnmount(() => {
 .comparison-dashboard .scheme-option,
 .comparison-dashboard .metric-card,
 .comparison-dashboard .effect-group,
-.comparison-dashboard .decision-summary,
 .comparison-dashboard .recommendation-reason,
 .comparison-dashboard .decision-note,
 .comparison-dashboard .summary-pane,

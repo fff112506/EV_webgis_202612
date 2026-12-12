@@ -99,6 +99,26 @@ def home_map(db: Session = Depends(get_db)):
     return home_water_geometry(CITY_WATER_CACHE.stat().st_mtime_ns)
 
 
+@router.get("/home-map/boundary")
+def home_map_boundary(db: Session = Depends(get_db)):
+    features = home_map(db)["data"]["features"]
+    boundary = next(
+        (feature for feature in features if feature["properties"]["kind"] == "city_boundary"),
+        None,
+    )
+    if boundary is None:
+        raise HTTPException(status_code=404, detail="武汉市界数据不可用")
+    geometry = boundary["geometry"]
+    polygons = [geometry["coordinates"]] if geometry["type"] == "Polygon" else geometry["coordinates"]
+    return {
+        **boundary,
+        "geometry": {
+            "type": "MultiLineString",
+            "coordinates": [rings[0] for rings in polygons if rings],
+        },
+    }
+
+
 @router.get("/home-map/labels")
 def home_map_labels(db: Session = Depends(get_db)):
     names = ("黄陂区", "新洲区", "江夏区", "蔡甸区", "东西湖区", "洪山区")

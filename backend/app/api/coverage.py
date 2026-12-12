@@ -34,11 +34,11 @@ def validate_coverage_request(
 
 
 @router.post("/analyze")
-async def analyze_coverage_request(
+def analyze_coverage_request(
     request: CoverageAnalysisRequest,
     db: Session = Depends(get_db),
 ) -> dict:
-    result = await analyze_coverage(
+    result = analyze_coverage(
         db=db,
         request=request,
     )

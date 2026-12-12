@@ -12,10 +12,13 @@ from app.api.administrative_regions import (
 from app.api.charging_stations import (
     router as charging_stations_router,
 )
+from app.api.community import router as community_router
 from app.api.coverage import router as coverage_router
 from app.api.demand import router as demand_router
 from app.api.health import router as health_router
+from app.api.operations import router as operations_router
 from app.api.siting import router as siting_router
+from app.api.spatiotemporal import router as spatiotemporal_router
 from app.api.station_input import router as station_input_router
 from app.api.supply_demand import router as supply_demand_router
 from app.core.config import get_settings
@@ -43,11 +46,14 @@ app.add_middleware(
 
 app.include_router(legacy_router)
 app.include_router(health_router)
+app.include_router(operations_router)
 app.include_router(administrative_regions_router)
 app.include_router(charging_stations_router)
+app.include_router(community_router)
 app.include_router(coverage_router)
 app.include_router(demand_router)
 app.include_router(siting_router)
+app.include_router(spatiotemporal_router)
 app.include_router(station_input_router)
 app.include_router(supply_demand_router)
 

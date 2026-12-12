@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import Map from 'ol/Map.js'
 import View from 'ol/View.js'
+import { createTiandituLayers } from '../tianditu.js'
+import { createWuhanBoundaryLayer } from '../wuhan-boundary.js'
 import GeoJSON from 'ol/format/GeoJSON.js'
 import VectorLayer from 'ol/layer/Vector.js'
 import VectorSource from 'ol/source/Vector.js'
@@ -38,6 +40,7 @@ const analysisStageLabel = computed(() => ({
 const result=shallowRef(null), selected=ref(null), tab=ref('insights'), settings=ref(false)
 const sidebarOpen = ref(true)
 const selectedStation = ref(null)
+const showBasemap = ref(true)
 const metric=ref('status'), showGrid=ref(true), showStations=ref(false), showContext=ref(true), showWater=ref(true), opacity=ref(.68)
 const form = ref({...analysisDefaults})
 const loadedSettings = ref(null)
@@ -56,6 +59,7 @@ const metrics = computed(() => [
   { key: 'demand', label: '综合充电需求' },
 ])
 const tabs=[{key:'insights',label:'分析洞察'},{key:'overview',label:'统计概览'},{key:'evidence',label:'数据依据'},{key:'layers',label:'图层'}]
+const [basemap, mapLabels] = createTiandituLayers()
 const source=new VectorSource(),contextSource=new VectorSource(),stationSource=new VectorSource(),selectionSource=new VectorSource(),waterSource=new VectorSource()
 const residentialSource=new VectorSource()
 const residentialLayer=new VectorLayer({source:residentialSource,visible:false,style:f=>f.get('kind')==='community'?new Style({image:new Circle({radius:4,fill:new Fill({color:'#7856a4'}),stroke:new Stroke({color:'#fff',width:1})})}):new Style({fill:new Fill({color:'#be9cda22'}),stroke:new Stroke({color:'#9977b5',width:1})})})
@@ -246,7 +250,7 @@ const stationBackdropStyle = new Style({
   stroke: new Stroke({ color: '#b3bcb470', width: 0.5 }),
 })
 const contextLayer=new VectorLayer({source:contextSource,style:f=>{
-  const kind=f.get('kind');return new Style({zIndex:kind==='road'?2:kind==='water'?1:0,fill:kind==='water'?new Fill({color:'#bedde1'}):kind==='boundary'?new Fill({color:'#e7ece1'}):undefined,stroke:new Stroke({color:kind==='water'?'#b5d4d9':kind==='road'?'#fff':'#94b8a5',width:kind==='road'?2:1})})
+  const kind=f.get('kind');return new Style({zIndex:kind==='road'?2:kind==='water'?1:0,fill:kind==='water'?new Fill({color:'#bedde1'}):kind==='boundary'&&!showBasemap.value?new Fill({color:'#e7ece1'}):undefined,stroke:new Stroke({color:kind==='water'?'#b5d4d9':kind==='road'?'#fff':'#94b8a5',width:kind==='road'?2:1})})
 }})
 const boundaryLayer=new VectorLayer({source:contextSource,style:f=>f.get('kind')==='boundary'?new Style({stroke:new Stroke({color:'#3f7b64',width:1.7})}):undefined})
 const waterLayer=new VectorLayer({source:waterSource,style:new Style({fill:new Fill({color:'#bedde1'})})})
@@ -385,6 +389,12 @@ function toggleContext() {
   if (showContext.value && result.value?.district.id === 0) loadContext(0)
 }
 
+function toggleBasemap() {
+  basemap.setVisible(showBasemap.value)
+  mapLabels.setVisible(showBasemap.value)
+  contextLayer.changed()
+}
+
 async function loadCityJob(taskId) {
   for (let attempt = 0; attempt < 240 && !disposed; attempt++) {
     const {data} = await request.get(`/api/v1/supply-demand/city-jobs/${taskId}`)
@@ -446,7 +456,7 @@ function download() {
 }
 function resetView(){const extent=source.getFeatures().length?source.getExtent():contextSource.getExtent();if(extent.every(Number.isFinite))map.getView().fit(extent,{padding:[24,34,30,34],duration:350})}
 onMounted(async()=>{
-  map=new Map({target:container.value,layers:[contextLayer,layer,waterLayer,boundaryLayer,residentialLayer,stationLayer,selectionLayer],view:new View({projection:'EPSG:4326',center:[114.3,30.6],zoom:11})})
+  map=new Map({target:container.value,layers:[basemap,contextLayer,layer,waterLayer,boundaryLayer,mapLabels,createWuhanBoundaryLayer('EPSG:4326'),residentialLayer,stationLayer,selectionLayer],view:new View({projection:'EPSG:4326',center:[114.3,30.6],zoom:11})})
   map.on('singleclick', e => {
     if (metric.value === 'station_load') {
       const station = map.forEachFeatureAtPixel(e.pixel, f => f.getProperties(), {
@@ -688,7 +698,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
           <dt v-if="result.classification">高需求分界</dt><dd v-if="result.classification">{{number(result.classification.high_demand_threshold_per_km2,2)}} 次/km²/天</dd>
           <dt v-if="populationMode==='building'">建筑占地人口系数</dt><dd v-if="populationMode==='building'">{{number(result.parameters.persons_per_footprint_m2,4)}} 人/m²</dd>
         </dl><p v-for="w in result?.warnings||[]" :key="w" class="sd-evidence-item">{{w}}</p><p v-if="!result" class="sd-note">运行分析后显示本次计算说明。</p></section><section v-if="result" class="sd-section"><h2>结果追溯</h2><p class="sd-note">{{result.model_version}}</p><code>{{result.task_id}}</code><p class="sd-note">{{new Date(result.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}}</p><button class="sd-secondary sd-full" @click="download"><Icon name="download" :size="16"/>导出结果与参数</button></section></template>
-        <template v-else><section class="sd-section"><h2>地图图层</h2><label class="sd-toggle"><span><Icon name="layers"/>住宅用地与小区点（紫色）</span><input v-model="showResidential" type="checkbox" @change="residentialLayer.setVisible(showResidential)"></label><label class="sd-toggle"><span><Icon name="grid"/>供需分析网格</span><input v-model="showGrid" type="checkbox" @change="layer.setVisible(showGrid)"></label><label class="sd-opacity">图层不透明度<b>{{Math.round(opacity*100)}}%</b><input v-model.number="opacity" type="range" min="0" max="1" step="0.05" @input="layer.setOpacity(opacity)"></label><label class="sd-toggle"><span><Icon name="bolt"/>筛选充电站</span><input v-model="showStations" type="checkbox" @change="stationLayer.setVisible(showStations)"></label><label class="sd-toggle"><span><Icon name="layers"/>本地道路与水系</span><input v-model="showContext" type="checkbox" @change="toggleContext"></label><label v-if="result?.water_mask" class="sd-toggle"><span><Icon name="layers"/>水域排除范围</span><input v-model="showWater" type="checkbox" @change="waterLayer.setVisible(showWater)"></label><p class="sd-note">背景来自现有空间数据库，无需外部地图密钥。WGS84显示；距离、面积临时使用米制投影计算。</p></section><section class="sd-section"><h2>专题地图</h2><button v-for="m in metrics" :key="m.key" class="sd-metric-option" :class="{active:metric===m.key}" @click="selectMetric(m.key)"><Icon name="layers" :size="17"/>{{m.label}}<Icon v-if="metric===m.key" name="check" :size="16"/></button></section></template>
+        <template v-else><section class="sd-section"><h2>地图图层</h2><label class="sd-toggle"><span><Icon name="layers"/>天地图底图与注记</span><input v-model="showBasemap" type="checkbox" @change="toggleBasemap"></label><label class="sd-toggle"><span><Icon name="layers"/>住宅用地与小区点（紫色）</span><input v-model="showResidential" type="checkbox" @change="residentialLayer.setVisible(showResidential)"></label><label class="sd-toggle"><span><Icon name="grid"/>供需分析网格</span><input v-model="showGrid" type="checkbox" @change="layer.setVisible(showGrid)"></label><label class="sd-opacity">图层不透明度<b>{{Math.round(opacity*100)}}%</b><input v-model.number="opacity" type="range" min="0" max="1" step="0.05" @input="layer.setOpacity(opacity)"></label><label class="sd-toggle"><span><Icon name="bolt"/>筛选充电站</span><input v-model="showStations" type="checkbox" @change="stationLayer.setVisible(showStations)"></label><label class="sd-toggle"><span><Icon name="layers"/>本地道路与水系</span><input v-model="showContext" type="checkbox" @change="toggleContext"></label><label v-if="result?.water_mask" class="sd-toggle"><span><Icon name="layers"/>水域排除范围</span><input v-model="showWater" type="checkbox" @change="waterLayer.setVisible(showWater)"></label><p class="sd-note">底图与地名注记由天地图提供，分析图层来自平台空间数据库。地图以 WGS84 显示，距离与面积采用米制投影计算。</p></section><section class="sd-section"><h2>专题地图</h2><button v-for="m in metrics" :key="m.key" class="sd-metric-option" :class="{active:metric===m.key}" @click="selectMetric(m.key)"><Icon name="layers" :size="17"/>{{m.label}}<Icon v-if="metric===m.key" name="check" :size="16"/></button></section></template>
       </div><footer class="sd-sidebar-footer"><i class="sd-live"></i>{{populationMode==='raster'?'人口栅格驱动':'建筑代理估算'}}<span>需求模式 · {{result?.activity_model?'活动分配 v1':result?.residential_context?'v5':result?.classification?'v4':result?.water_mask?'v3':'v2'}}</span></footer></aside>
     </div>
   </div>

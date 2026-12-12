@@ -40,28 +40,31 @@ def get_charging_stations(
 
     sql = """
         SELECT
-            smid AS id,
-            "poi名称" AS name,
-            "poi类型" AS poi_type,
-            "所属区" AS district,
-            "地址" AS address,
-            lng_wgs84 AS longitude,
-            lat_wgs84 AS latitude
-        FROM public."cWH_POI_EV"
-        WHERE lng_wgs84 IS NOT NULL
-          AND lat_wgs84 IS NOT NULL
+            p.id,
+            p.poi_name AS name,
+            p.poi_type,
+            d.name AS district,
+            p.address,
+            ST_X(p.geom) AS longitude,
+            ST_Y(p.geom) AS latitude
+        FROM public.charging_poi p
+        LEFT JOIN public.wh_district d ON d.id = p.district_id
+        WHERE p.geom IS NOT NULL AND NOT ST_IsEmpty(p.geom)
     """
 
     params: dict = {}
 
     if district:
         sql += """
-          AND "所属区" = :district
+          AND EXISTS (
+              SELECT 1 FROM public.wh_district area
+              WHERE area.name = :district AND ST_Covers(area.geom, p.geom)
+          )
         """
         params["district"] = district
 
     sql += """
-        ORDER BY "所属区", "poi名称";
+        ORDER BY d.name, p.poi_name, p.id;
     """
 
     rows = (

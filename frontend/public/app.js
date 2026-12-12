@@ -2,7 +2,6 @@ const API_BASE = window.location.origin;
 const CHARGING_API_BASE = window.location.origin;
 const INPUT_API_BASE = `${CHARGING_API_BASE}/api/v1/input`;
 const CHARGING_FRONTEND_BASE = new URL("/analysis/", window.location.origin).href;
-const TEMPORAL_DATA_BASE = "./data/spatiotemporal/";
 
 // ==========================================
 // ★ 新增功能：弹窗拖拽逻辑 ★
@@ -97,6 +96,7 @@ function closeSelectionSidebar() {
     const sidebar = document.getElementById('selection-sidebar');
     sidebar.classList.remove('is-active');
     sidebar.setAttribute('aria-hidden', 'true');
+    clearPoiCandidatePreview();
 }
 
 const SCHEME_GUIDE_STORAGE_KEY = 'ev-siting-scheme-guide-v1';
@@ -136,6 +136,7 @@ function getSchemeGuideForm() {
         scheme_objective: document.getElementById('scheme_objective').value.trim(),
         scheme_analysis_note: document.getElementById('scheme_analysis_note').value.trim(),
         candidate_mode: document.getElementById('candidate_mode').value,
+        poi_include_facilities: document.getElementById('poi_include_facilities').checked,
         budget: document.getElementById('budget').value,
         w_coverage: document.getElementById('w_coverage').value,
         min_spacing: document.getElementById('min_spacing').value,
@@ -155,6 +156,9 @@ function saveSchemeGuideState() {
 
 function applySchemeGuideForm() {
     const values = schemeGuideState.form || {};
+    if (typeof values.poi_include_facilities === 'boolean') {
+        document.getElementById('poi_include_facilities').checked = values.poi_include_facilities;
+    }
     ['scheme_name', 'scheme_region', 'scheme_period', 'scheme_objective', 'scheme_analysis_note',
         'candidate_mode', 'budget', 'w_coverage', 'min_spacing', 'max_dist'].forEach(id => {
         if (values[id] !== undefined && document.getElementById(id)) document.getElementById(id).value = values[id];
@@ -293,12 +297,14 @@ document.querySelectorAll('[data-guide-analysis]').forEach(button => {
 document.getElementById('scheme-guide-reset').addEventListener('click', () => {
     if (!confirm('确定重新开始一个新方案吗？当前向导草稿将被清空。')) return;
     schemeGuideState = defaultSchemeGuideState();
-    document.getElementById('scheme_name').value = '武汉市充电设施选址方案';
+    const schemeName = document.getElementById('scheme_name');
+    schemeName.value = schemeName.defaultValue;
     document.getElementById('scheme_region').value = '武汉市';
     document.getElementById('scheme_period').value = '近期（1-3年）';
     document.getElementById('scheme_objective').value = '';
     document.getElementById('scheme_analysis_note').value = '';
     document.getElementById('candidate_mode').value = 'poi';
+    document.getElementById('poi_include_facilities').checked = true;
     document.getElementById('budget').value = '2000';
     document.getElementById('w_coverage').value = '60';
     document.getElementById('min_spacing').value = '800';
@@ -308,12 +314,19 @@ document.getElementById('scheme-guide-reset').addEventListener('click', () => {
     uploadPoints = [];
     manualMarkersLayer.clearLayers();
     uploadPreviewLayer.clearLayers();
+    clearPoiCandidatePreview();
     document.getElementById('upload_file').value = '';
     document.getElementById('upload_preview_area').style.display = 'none';
     saveSchemeGuideState();
     renderSchemeGuide();
     document.querySelector('.selection-sidebar-body').scrollTop = 0;
 });
+
+function openSupplyDemandView(event) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return true;
+    openChargingModule(event.currentTarget.dataset.supplyView);
+    return false;
+}
 
 function openChargingModule(view = 'hotspot') {
     // Ensure the temporal dashboard cannot cover the analysis iframe when switching modules.
@@ -331,17 +344,19 @@ function openChargingModule(view = 'hotspot') {
     moduleUrl.searchParams.set('embed', '1');
     moduleUrl.searchParams.set('view', view);
     moduleUrl.searchParams.set('api', CHARGING_API_BASE);
-    if (view !== 'supply-demand') moduleUrl.searchParams.set('tdt', TDT_TOKEN);
+    moduleUrl.searchParams.set('tdt', TDT_TOKEN);
 
     const moduleTitles = {
-        'supply-demand': '城市充电供需分析',
+        'supply-demand': '城市供需概览',
+        community: '小区供需专题',
         coverage: '区域充电服务覆盖分析',
         hotspot: '城市充电需求热力分析',
+        orders: '充电订单空间分析',
         'scheme-comparison': '智能选址方案多维分析'
     };
     title.textContent = moduleTitles[view] || '充电设施空间分析';
     const supplyEntry = document.getElementById('supply-demand-menu');
-    if (view === 'supply-demand') {
+    if (view === 'supply-demand' || view === 'community') {
         supplyEntry?.setAttribute('aria-current', 'page');
     } else {
         supplyEntry?.removeAttribute('aria-current');
@@ -411,6 +426,7 @@ function closeChargingModule() {
 const temporalState = { year: '全部', calendar: '全部', power: '全部', month: '全部', highlightHour: null };
 const temporalData = { kpi: null, profile: null, heatmap: null, monthly: null, duration: null, stations: null, stationMonth: null };
 let temporalDataPromise = null;
+let temporalDataRequest = null;
 
 const TEMPORAL_DISTRICTS = ['江岸区', '江汉区', '硚口区', '汉阳区', '武昌区', '青山区', '洪山区', '东西湖区', '汉南区', '蔡甸区', '江夏区', '黄陂区', '新洲区', '鄂州葛店'];
 const TEMPORAL_DISTRICT_COLORS = {
@@ -420,64 +436,50 @@ const TEMPORAL_DISTRICT_COLORS = {
     '黄陂区': '#9a6262', '新洲区': '#5d8585'
 };
 
-function parseTemporalCsv(text) {
-    const lines = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/).filter(Boolean);
-    if (!lines.length) return [];
-    const parseLine = (line) => {
-        const values = [];
-        let value = '';
-        let quoted = false;
-        for (let i = 0; i < line.length; i += 1) {
-            const char = line[i];
-            if (char === '"') {
-                if (quoted && line[i + 1] === '"') { value += '"'; i += 1; }
-                else quoted = !quoted;
-            } else if (char === ',' && !quoted) {
-                values.push(value); value = '';
-            } else value += char;
-        }
-        values.push(value);
-        return values;
-    };
-    const headers = parseLine(lines[0]);
-    return lines.slice(1).map((line) => {
-        const values = parseLine(line);
-        return headers.reduce((row, header, index) => {
-            row[header] = values[index] ?? '';
-            return row;
-        }, {});
-    });
-}
-
 async function loadTemporalData() {
     if (temporalDataPromise) return temporalDataPromise;
-    const files = {
-        kpi: 'agg_kpi.csv',
-        profile: 'agg_24h_profile.csv',
-        heatmap: 'agg_weekday_hour_heatmap.csv',
-        monthly: 'agg_monthly_profile.csv',
-        duration: 'agg_duration_distribution.csv',
-        stations: 'dim_station.csv',
-        stationMonth: 'agg_station_month.csv'
-    };
-    temporalDataPromise = Promise.all(Object.entries(files).map(async ([key, file]) => {
-        const response = await fetch(`${TEMPORAL_DATA_BASE}${file}`, { cache: 'no-store' });
-        if (!response.ok) throw new Error(`${file}: ${response.status}`);
-        temporalData[key] = parseTemporalCsv(await response.text());
-    })).then(() => {
-        populateTemporalSpatialFilters();
-        const coordinateStations = temporalData.stations.filter(row => String(row.has_coord).toLowerCase() === 'true').length;
-        document.getElementById('temporal-data-status').textContent = `时空聚合数据已就绪 · ${coordinateStations} 个坐标站 · 31 个月`;
-        document.getElementById('temporal-loading').style.display = 'none';
-        renderTemporalDashboard();
-    }).catch((error) => {
-        temporalDataPromise = null;
-        const loading = document.getElementById('temporal-loading');
-        loading.textContent = `数据加载失败：${error.message}`;
-        loading.classList.add('is-error');
-        document.getElementById('temporal-data-status').textContent = '数据暂不可用';
-        throw error;
+    const request = new AbortController();
+    temporalDataRequest = request;
+    const loading = document.getElementById('temporal-loading');
+    loading.textContent = '正在读取订单统计…';
+    loading.classList.remove('is-error');
+    loading.style.display = 'flex';
+    const scope = { year_scope: temporalState.year, calendar_scope: temporalState.calendar, power_scope: temporalState.power };
+    const params = new URLSearchParams({
+        year: scope.year_scope,
+        calendar: scope.calendar_scope,
+        power: scope.power_scope
     });
+    temporalDataPromise = fetch(`${CHARGING_API_BASE}/api/v1/spatiotemporal/dashboard?${params}`, { cache: 'no-store', signal: request.signal })
+        .then(async response => {
+            const payload = await response.json();
+            if (!response.ok) throw new Error(payload.detail || `时空接口: ${response.status}`);
+            return payload.data;
+        })
+        .then(data => {
+            if (request !== temporalDataRequest) return;
+            temporalData.kpi = data.kpi ? [{ ...scope, ...data.kpi }] : [];
+            temporalData.profile = data.profile || [];
+            temporalData.heatmap = data.heatmap || [];
+            temporalData.monthly = data.monthly || [];
+            temporalData.duration = data.duration || [];
+            temporalData.stations = data.stations || [];
+            temporalData.stationMonth = data.station_monthly || [];
+            populateTemporalSpatialFilters();
+            const coordinateStations = temporalData.stations.filter(row => String(row.has_coord).toLowerCase() === 'true').length;
+            document.getElementById('temporal-data-status').textContent = `订单数据已就绪 · ${coordinateStations} 个坐标站 · ${data.meta.month_count || 0} 个月`;
+            document.getElementById('temporal-range-label').textContent = `${data.meta.first_month || '--'} - ${data.meta.last_month || '--'}`;
+            loading.style.display = 'none';
+            renderTemporalDashboard();
+        })
+        .catch(error => {
+            if (request !== temporalDataRequest) return;
+            temporalDataPromise = null;
+            loading.textContent = `数据加载失败：${error.message}`;
+            loading.classList.add('is-error');
+            document.getElementById('temporal-data-status').textContent = '数据暂不可用';
+            throw error;
+        });
     return temporalDataPromise;
 }
 
@@ -978,14 +980,21 @@ function renderTemporalDistrictTrend() {
 }
 
 ['temporal-year', 'temporal-calendar', 'temporal-power', 'temporal-month'].forEach(id => {
-    document.getElementById(id).addEventListener('change', event => {
+    document.getElementById(id).addEventListener('change', async event => {
         const key = id.replace('temporal-', '');
         temporalState[key] = event.target.value;
         temporalState.highlightHour = null;
-        renderTemporalDashboard();
+        if (key === 'month') {
+            renderTemporalDashboard();
+            return;
+        }
+        temporalState.month = '全部';
+        temporalDataRequest?.abort();
+        temporalDataPromise = null;
+        await loadTemporalData().catch(() => {});
     });
 });
-document.getElementById('temporal-reset').addEventListener('click', () => {
+document.getElementById('temporal-reset').addEventListener('click', async () => {
     temporalState.year = '全部';
     temporalState.calendar = '全部';
     temporalState.power = '全部';
@@ -995,13 +1004,14 @@ document.getElementById('temporal-reset').addEventListener('click', () => {
     document.getElementById('temporal-calendar').value = '全部';
     document.getElementById('temporal-power').value = '全部';
     document.getElementById('temporal-month').value = '全部';
-    renderTemporalDashboard();
+    temporalDataRequest?.abort();
+    temporalDataPromise = null;
+    await loadTemporalData().catch(() => {});
 });
 
 // ==========================================
 // 运营态势分析：矩阵、红黑榜与单站下钻
 // ==========================================
-const OPERATIONS_DATA_BASE = './data/';
 const operationsState = {
     data: null,
     dataPromise: null,
@@ -1184,7 +1194,7 @@ function renderOperationsRank(rows) {
         const item = document.createElement('button');
         item.type = 'button';
         item.className = `rank-row${isRed ? '' : ' is-black'}${row.id === operationsState.stationId ? ' is-selected' : ''}`;
-        item.innerHTML = `<span class="rank-number">${String(index + 1).padStart(2, '0')}</span><span class="rank-main"><span class="rank-name">${row.name}</span><span class="rank-meta">${meta}</span><span class="rank-bar-wrap"><i class="rank-bar" style="width:${Math.max(4, barValue / maxValue * 100)}%"></i></span></span><span class="rank-value">${valueText}</span>`;
+        item.innerHTML = `<span class="rank-number">${String(index + 1).padStart(2, '0')}</span><span class="rank-main"><span class="rank-name">${escapeHtml(row.name)}</span><span class="rank-meta">${meta}</span><span class="rank-bar-wrap"><i class="rank-bar" style="width:${Math.max(4, barValue / maxValue * 100)}%"></i></span></span><span class="rank-value">${valueText}</span>`;
         item.addEventListener('click', () => operationsSelectStation(row.id));
         list.appendChild(item);
     });
@@ -1288,20 +1298,37 @@ function renderOperationsDashboard() {
     renderOperationsDetail(operationsState.stations, months);
 }
 
-function operationsSelectStation(stationId) {
+async function operationsSelectStation(stationId) {
     operationsState.stationId = stationId;
     renderOperationsDashboard();
+    const source = operationsState.data?.stations.find(station => station.id === stationId);
+    if (!source || source.continuityLoaded || !/^\d+$/.test(String(stationId))) return;
+    source.continuityLoaded = true;
+    try {
+        const response = await fetch(`${CHARGING_API_BASE}/api/v1/operations/stations/${stationId}/continuity`, { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || `连续性接口: ${response.status}`);
+        source.gaps = data.gaps || [];
+        source.gapHours = Number(data.gapHours) || 0;
+        if (operationsState.stationId === stationId) renderOperationsDashboard();
+    } catch (error) {
+        source.continuityLoaded = false;
+        console.warn('站点连续性加载失败', error);
+    }
 }
 
 function loadOperationsData() {
     if (operationsState.dataPromise) return operationsState.dataPromise;
-    operationsState.dataPromise = fetch(`${OPERATIONS_DATA_BASE}operations.json`, { cache: 'no-store' })
-        .then(response => { if (!response.ok) throw new Error(`operations.json: ${response.status}`); return response.json(); })
+    operationsState.dataPromise = fetch(`${CHARGING_API_BASE}/api/v1/operations/dashboard`, { cache: 'no-store' })
+        .then(response => { if (!response.ok) throw new Error(`运营接口: ${response.status}`); return response.json(); })
         .then(data => {
             operationsState.data = data;
             operationsPopulateStations();
-            document.getElementById('operations-data-status').textContent = `订单数据已就绪 · ${operationsCompact(data.meta.orders, 2)} 笔 · ${data.meta.stations} 个运营站点 · ${data.meta.start.slice(0, 7)}—${data.meta.end.slice(0, 7)}`;
+            document.getElementById('operations-data-status').textContent = data.meta.orders
+                ? `订单数据已就绪 · ${operationsCompact(data.meta.orders, 2)} 笔 · ${data.meta.stations} 个运营站点 · ${data.meta.start?.slice(0, 7)}—${data.meta.end?.slice(0, 7)}`
+                : '暂无运营订单';
             renderOperationsDashboard();
+            if (operationsState.stationId) operationsSelectStation(operationsState.stationId);
         })
         .catch(error => {
             operationsState.dataPromise = null;
@@ -1593,6 +1620,8 @@ function renderStorageReports() {
 
 function storageParameterItems(parameters) {
     const modeLabels = { poi: '现有 POI 筛选', grid: '均匀网格', manual: '人工打点', upload: 'CSV 上传' };
+    if (parameters.poi_profile === 'mixed') modeLabels.poi = '多类型设施候选点';
+    if (parameters.poi_profile === 'parking') modeLabels.poi = '停车场候选点';
     const algorithms = Array.isArray(parameters.algorithms) ? parameters.algorithms.join(',') : '';
     return [
         ['候选点方式', modeLabels[parameters.mode] || parameters.mode || '--'],
@@ -1617,7 +1646,7 @@ function renderStorageDetail(report) {
     document.getElementById('storage-result-body').innerHTML = results.map(item => `
         <tr>
             <td>${escapeHtml(item.algorithm)}</td>
-            <td>${escapeHtml(item.category)}</td>
+            <td>${escapeHtml(poiCandidateStyles[item.category]?.label || item.category)}</td>
             <td>${Number(item.base_weight || 0).toFixed(2)}</td>
             <td>${Number(item.final_score || 0).toFixed(2)}</td>
             <td>${Number(item.lat).toFixed(5)}</td>
@@ -1759,6 +1788,7 @@ if (initialView === 'temporal') {
 // ==========================================
 const TDT_TOKEN = 'e8180456508075796e0aacfd2517137c';
 const map2d = L.map('map2d').setView([30.5928, 114.3055], 11);
+map2d.attributionControl.setPrefix('<a href="https://leafletjs.com/" title="A JavaScript library for interactive maps">Leaflet</a>');
 const tiandituLayerOptions = {
     subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'],
     maxZoom: 18,
@@ -1773,14 +1803,97 @@ L.tileLayer(
     tiandituLayerOptions
 ).addTo(map2d);
 
+const wuhanBoundaryPane = map2d.createPane('wuhanBoundary');
+wuhanBoundaryPane.style.zIndex = '390';
+wuhanBoundaryPane.style.pointerEvents = 'none';
+fetch('/api/v1/supply-demand/home-map/boundary')
+    .then(response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+    })
+    .then(feature => {
+        const options = { pane: 'wuhanBoundary', interactive: false };
+        L.geoJSON(feature, { ...options, style: { color: '#ffffff', weight: 4.5, opacity: 0.9 } }).addTo(map2d);
+        L.geoJSON(feature, { ...options, style: { color: '#176877', weight: 2.5, opacity: 1 } }).addTo(map2d);
+    })
+    .catch(error => console.warn('Wuhan city boundary could not be loaded', error));
+
 // 模式面板切换逻辑
 let manualPoints = [];
 let uploadPoints = [];
 let manualMarkersLayer = L.layerGroup().addTo(map2d);
 let uploadPreviewLayer = L.featureGroup().addTo(map2d);
+const poiCandidatePreviewLayer = L.featureGroup().addTo(map2d);
+const poiCandidateStatus = document.getElementById('poi-candidate-status');
+const poiIncludeFacilities = document.getElementById('poi_include_facilities');
+const poiCandidateStyles = {
+    parking: { label: '停车场', color: '#00E5FF' },
+    commercial: { label: '商超', color: '#FFC857' },
+    office: { label: '办公', color: '#B7A6FF' },
+    public_facility: { label: '公共设施', color: '#72DDB2' }
+};
+let poiCandidateRequest;
+
+function getPoiCandidateProfile() {
+    return poiIncludeFacilities.checked ? 'mixed' : 'parking';
+}
+
+function clearPoiCandidatePreview() {
+    poiCandidateRequest?.abort();
+    poiCandidatePreviewLayer.clearLayers();
+    poiCandidateStatus.textContent = '';
+}
+
+poiIncludeFacilities.addEventListener('change', clearPoiCandidatePreview);
+
+document.getElementById('preview-poi-candidates').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const request = new AbortController();
+    poiCandidateRequest = request;
+    button.disabled = true;
+    poiCandidatePreviewLayer.clearLayers();
+    poiCandidateStatus.textContent = '正在筛选设施候选点…';
+
+    try {
+        const response = await fetch(`${API_BASE}/api/poi-candidates/preview?profile=${getPoiCandidateProfile()}`, { signal: request.signal });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || '候选点生成失败');
+        if (request.signal.aborted) return;
+        result.points.forEach(point => {
+            const { label, color } = poiCandidateStyles[point.category];
+            const basis = point.category === 'parking' ? label : `${label}参考点，停车条件待核查`;
+            const marker = L.circleMarker([point.lat, point.lng], {
+                radius: 5,
+                color,
+                fillOpacity: 0.65
+            }).bindTooltip(`${basis} · 周边估算需求权重 ${point.base_weight.toFixed(1)}`)
+                .addTo(poiCandidatePreviewLayer);
+            marker.on('click', () => marker.openTooltip());
+        });
+        if (poiCandidatePreviewLayer.getLayers().length) {
+            map2d.fitBounds(poiCandidatePreviewLayer.getBounds(), { padding: [24, 24], maxZoom: 15 });
+        }
+        const previewCount = result.points.length;
+        const summary = previewCount < result.total
+            ? `共 ${result.total} 个候选点，地图预览 ${previewCount} 个。`
+            : `已生成 ${result.total} 个候选点。`;
+        const counts = Object.keys(poiCandidateStyles)
+            .filter(category => result.counts[category])
+            .map(category => `${poiCandidateStyles[category].label} ${result.counts[category]} 个`);
+        poiCandidateStatus.textContent = `${summary} ${counts.join('，')}。`;
+    } catch (error) {
+        if (!request.signal.aborted) {
+            poiCandidateStatus.textContent = error.message || '暂时无法生成候选点，请重试。';
+        }
+    } finally {
+        poiCandidateRequest = null;
+        button.disabled = false;
+    }
+});
 
 document.getElementById('candidate_mode').addEventListener('change', (e) => {
     syncCandidateModePanels();
+    if (e.target.value !== 'poi') clearPoiCandidatePreview();
     if (e.target.value !== 'manual') { map2d.getContainer().style.cursor = ''; } 
     else { map2d.getContainer().style.cursor = 'crosshair'; }
 });
@@ -1860,6 +1973,7 @@ document.getElementById('btnDeleteCsv').addEventListener('click', () => {
 let resultMarkers = [];
 let consensusMarkers = [];
 let candidateLayer = null;
+let resultCoverageLayer = null;
 let selectedServiceArea = null;
 let selectedResultMarker = null;
 let selectedResultIndex = null;
@@ -1872,16 +1986,18 @@ let resultConsensusGroups = [];
 let activeResultAlgorithm = 'all';
 let showConsensusOnly = false;
 let showCandidatePoints = true;
-let showSelectedServiceArea = true;
+let showResultCoverage = true;
 
 const algoColorCssMap = {
     'Dynamic Game Theory': '#E45B55',
-    'K-Means': '#3D8BD9',
-    'P-Median (Greedy)': '#48B178',
+    'K-Means': '#5599DF',
+    'P-Median (Greedy)': '#58B583',
     'MCLP': '#E9A13B',
-    'K-Center': '#8D70CC',
-    'Simulated Annealing': '#24B7C5'
+    'K-Center': '#A38ADF',
+    'Simulated Annealing': '#38B7C5'
 };
+const fallbackResultColor = '#8FA5B3';
+const consensusResultColor = '#573B5B';
 const algoShortNameMap = {
     'Dynamic Game Theory': '动态博弈',
     'K-Means': 'K-Means',
@@ -1962,16 +2078,16 @@ function createResultMarkerImage(color, label, consensus = false) {
     context.lineTo(22, 47);
     context.lineTo(30, 31);
     context.closePath();
-    context.fillStyle = consensus ? '#102B36' : color;
+    context.fillStyle = color;
     context.fill();
     context.lineWidth = consensus ? 3 : 2;
-    context.strokeStyle = consensus ? '#58DCE2' : '#ECFBFC';
+    context.strokeStyle = consensus ? '#E1B5CC' : '#FFF6F1';
     context.stroke();
     if (consensus) {
         context.beginPath();
         context.arc(22, 20, 12, 0, Math.PI * 2);
         context.lineWidth = 1;
-        context.strokeStyle = 'rgba(88, 220, 226, .55)';
+        context.strokeStyle = 'rgba(225, 181, 204, .65)';
         context.stroke();
     }
     context.restore();
@@ -2005,6 +2121,8 @@ function clearResultMapLayers() {
     consensusMarkers = [];
     candidateLayer?.remove();
     candidateLayer = null;
+    resultCoverageLayer?.remove();
+    resultCoverageLayer = null;
 }
 
 function setResultToggle(buttonId, active) {
@@ -2027,12 +2145,50 @@ function updateResultLayerVisibility() {
     });
     if (showCandidatePoints) candidateLayer?.addTo(map2d);
     else candidateLayer?.remove();
+    renderResultCoverage();
     document.querySelectorAll('#result-algorithm-filters button').forEach(button => {
         button.classList.toggle('is-active', !showConsensusOnly && button.dataset.algorithm === activeResultAlgorithm);
     });
     setResultToggle('result-consensus-toggle', showConsensusOnly);
     setResultToggle('result-candidates-toggle', showCandidatePoints);
-    setResultToggle('result-service-toggle', showSelectedServiceArea);
+    setResultToggle('result-service-toggle', showResultCoverage);
+}
+
+function resultCoverageRadius(item) {
+    const radius = Number(item.service_radius_km || currentParameters?.max_dist || 0);
+    return Number.isFinite(radius) && radius > 0 ? radius : 0;
+}
+
+function renderResultCoverage() {
+    resultCoverageLayer?.remove();
+    resultCoverageLayer = null;
+    if (!showResultCoverage) return;
+
+    const visibleMarkers = showConsensusOnly ? consensusMarkers : resultMarkers;
+    const circles = [];
+    const seen = new Set();
+    visibleMarkers.forEach(marker => {
+        if (!map2d.hasLayer(marker)) return;
+        const item = currentResults[marker.options.resultIndex];
+        const radius = resultCoverageRadius(item);
+        const lat = Number(item.lat);
+        const lng = Number(item.lng);
+        if (!radius || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+        const key = `${lat},${lng},${radius}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const color = showConsensusOnly ? consensusResultColor : (algoColorCssMap[item.algorithm] || fallbackResultColor);
+        circles.push(L.circle([lat, lng], {
+            radius: radius * 1000,
+            color,
+            weight: 1,
+            opacity: .46,
+            fillColor: color,
+            fillOpacity: .10,
+            interactive: false
+        }));
+    });
+    resultCoverageLayer = L.featureGroup(circles).addTo(map2d).bringToBack();
 }
 
 function renderResultAlgorithmFilters(results) {
@@ -2043,7 +2199,7 @@ function renderResultAlgorithmFilters(results) {
     const options = ['all', ...algorithms];
     container.innerHTML = options.map(algorithm => {
         const label = algorithm === 'all' ? '全部' : (algoShortNameMap[algorithm] || algorithm);
-        const color = algorithm === 'all' ? '#8FA5B3' : (algoColorCssMap[algorithm] || '#FFFFFF');
+        const color = algoColorCssMap[algorithm] || fallbackResultColor;
         return `<button type="button" data-algorithm="${escapeHtml(algorithm)}"><i style="background:${color}"></i>${escapeHtml(label)}</button>`;
     }).join('');
 }
@@ -2100,32 +2256,38 @@ function selectResultSite(index, options = {}) {
         marker.setZIndexOffset(1000);
         selectedResultMarker = marker;
     }
-    const lat = group ? group.center.lat : Number(item.lat);
-    const lng = group ? group.center.lng : Number(item.lng);
-    const radius = Number(item.service_radius_km || currentParameters?.max_dist || 0);
-    const color = algoColorCssMap[item.algorithm] || '#2BC2D2';
+    const lat = Number(item.lat);
+    const lng = Number(item.lng);
+    const radius = resultCoverageRadius(item);
     const detail = document.getElementById('result-site-detail');
     if (detail) {
         detail.hidden = false;
         document.getElementById('result-site-kicker').textContent = group
-            ? `${group.algorithms.length} ALGORITHMS IN CONSENSUS`
-            : (algoShortNameMap[item.algorithm] || item.algorithm || 'RECOMMENDED SITE');
+            ? '算法共识'
+            : '建议核查点';
         document.getElementById('result-site-title').textContent = group
             ? `${group.algorithms.length} 种算法共识点`
             : `${algoShortNameMap[item.algorithm] || item.algorithm} · 第 ${resultRanks[index]} 名`;
         document.getElementById('result-site-score').textContent = Number(item.final_score || 0).toFixed(1);
         document.getElementById('result-site-weight').textContent = Number(item.base_weight || 0).toFixed(1);
-        document.getElementById('result-site-radius').textContent = radius > 0 ? `${radius.toFixed(1)} km` : '--';
-        document.getElementById('result-site-poi-total').textContent = Number.isFinite(Number(item.coverage_poi_total))
+        document.getElementById('result-site-radius').textContent = radius ? `${radius.toFixed(1)} km` : '--';
+        document.getElementById('result-site-poi-total').textContent = item.coverage_poi_total != null && Number.isFinite(Number(item.coverage_poi_total))
             ? Number(item.coverage_poi_total).toLocaleString('zh-CN')
             : '--';
         renderPoiCoverageList(item.coverage_poi);
     }
     document.querySelector(`#result-tbody tr[data-result-index="${index}"]`)?.classList.add('is-selected');
-    if (showSelectedServiceArea && radius > 0) {
+    if (showResultCoverage && radius && Number.isFinite(lat) && Number.isFinite(lng)) {
+        const color = group ? consensusResultColor : (algoColorCssMap[item.algorithm] || fallbackResultColor);
         selectedServiceArea = L.circle([lat, lng], {
-            radius: radius * 1000, color, weight: 2, fillOpacity: .11, interactive: false
-        }).addTo(map2d);
+            radius: radius * 1000,
+            color,
+            weight: 1.5,
+            opacity: .68,
+            fillColor: color,
+            fillOpacity: .15,
+            interactive: false
+        }).addTo(map2d).bringToBack();
     }
     if (options.flyTo) map2d.panTo([lat, lng]);
 }
@@ -2146,20 +2308,22 @@ function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
     resultConsensusGroups = buildResultConsensusGroups(results);
     showConsensusOnly = false;
     showCandidatePoints = true;
-    showSelectedServiceArea = true;
+    showResultCoverage = true;
 
     renderCandidatePoints(currentCandidatePreview);
 
     results.forEach((item, index) => {
-        const color = algoColorCssMap[item.algorithm] || '#FFFFFF';
+        const color = algoColorCssMap[item.algorithm] || fallbackResultColor;
         const marker = resultMarker(Number(item.lat), Number(item.lng), color, resultRanks[index]);
         marker.options.algorithm = item.algorithm;
+        marker.options.resultIndex = index;
         marker.on('click', () => selectResultSite(index, { marker }));
         resultMarkers.push(marker);
     });
 
     resultConsensusGroups.forEach((group, groupIndex) => {
-        const marker = resultMarker(group.center.lat, group.center.lng, '#2BC2D2', group.algorithms.length, true);
+        const marker = resultMarker(group.center.lat, group.center.lng, consensusResultColor, group.algorithms.length, true);
+        marker.options.resultIndex = group.representativeIndex;
         marker.on('click', () => selectResultSite(group.representativeIndex, {
             consensusGroup: group, consensusGroupIndex: groupIndex, marker
         }));
@@ -2183,6 +2347,8 @@ function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
     const bounds = L.latLngBounds(resultMarkers.map(marker => marker.getLatLng()));
     if (bounds.isValid()) map2d.fitBounds(bounds, { padding: [36, 36], maxZoom: 14 });
     renderTable(results);
+    const firstVisibleIndex = results.findIndex(item => activeResultAlgorithm === 'all' || item.algorithm === activeResultAlgorithm);
+    if (firstVisibleIndex >= 0) selectResultSite(firstVisibleIndex);
     if (reportName) {
         document.getElementById('result-summary').innerHTML = `已调用历史报告“<b>${escapeHtml(reportName)}</b>”，共 <b>${results.length}</b> 个推荐点位。`;
     }
@@ -2215,7 +2381,7 @@ document.getElementById('result-service-toggle')?.addEventListener('click', () =
     const index = selectedResultIndex;
     const groupIndex = selectedConsensusGroupIndex;
     const marker = selectedResultMarker;
-    showSelectedServiceArea = !showSelectedServiceArea;
+    showResultCoverage = !showResultCoverage;
     if (index !== null) {
         const group = groupIndex !== null ? resultConsensusGroups[groupIndex] : null;
         selectResultSite(index, {
@@ -2247,6 +2413,7 @@ document.getElementById('calcBtn').addEventListener('click', async () => {
         avg_time: parseFloat(document.getElementById('avg_time').value), 
         grid_limit: parseFloat(document.getElementById('grid_limit').value),
         mode: selectedMode, algorithms: selectedAlgorithms,
+        ...(selectedMode === 'poi' && { poi_profile: getPoiCandidateProfile() }),
         manual_points: manualPoints, uploaded_points: uploadPoints
     };
 
@@ -2279,17 +2446,23 @@ document.getElementById('calcBtn').addEventListener('click', async () => {
             renderResultsOnMap(res.data, '', res.candidate_preview || []);
 
         } else {
-            alert("当前区域未能搜索到符合条件的最优点。");
+            alert("本次推演没有生成建议核查点。");
         }
     } catch (err) {
         console.error('选址推演失败', err);
         alert(responseReceived ? `计算结果处理失败：${err.message}` : "服务器通信失败，请检查 Python 后端是否启动！");
     } finally {
-        btn.innerText = "运行选址评估"; btn.disabled = false;
+        btn.innerText = "开始推演"; btn.disabled = false;
     }
 });
 
 function renderTable(data) {
+    const algorithms = [...new Set(data.map(item => item.algorithm).filter(Boolean))];
+    document.getElementById('report-algorithm-legend').innerHTML = algorithms.map(algorithm => {
+        const color = algoColorCssMap[algorithm] || fallbackResultColor;
+        const label = algoShortNameMap[algorithm] || algorithm;
+        return `<span><i class="legend-candidate" style="background:${color}"></i>${escapeHtml(label)}</span>`;
+    }).join('');
     const tbody = document.getElementById('result-tbody');
     tbody.innerHTML = '';
     data.forEach((item, index) => {
@@ -2299,7 +2472,7 @@ function renderTable(data) {
         // ★ 这里新增了纬度和经度渲染 ★
         tr.innerHTML = `
             <td style="color:#00E5FF">${item.algorithm}</td>
-            <td>${item.category}</td>
+            <td>${escapeHtml(poiCandidateStyles[item.category]?.label || item.category)}</td>
             <td>${Number(item.base_weight || 0).toFixed(2)}</td>
             <td><b>${parseFloat(item.final_score).toFixed(2)}</b></td>
             <td>${Number(item.lat).toFixed(5)}</td>
@@ -2307,7 +2480,7 @@ function renderTable(data) {
         `;
         tbody.appendChild(tr);
     });
-    document.getElementById('result-summary').innerHTML = `评估完成。地图已标出 <b>${data.length}</b> 个推荐点位。`;
+    document.getElementById('result-summary').innerHTML = `推演完成，共 <b>${data.length}</b> 条点位建议。点击地图点位可查看估算需求权重和服务圈内的 POI。`;
 }
 
 document.getElementById('result-tbody').addEventListener('click', event => {
@@ -2347,7 +2520,7 @@ document.getElementById('btnReselect').addEventListener('click', () => {
 document.getElementById('saveReportBtn').addEventListener('click', async () => {
     if (!currentResults || currentResults.length === 0) return alert('暂无结果可保存');
 
-    const reportName = prompt('请输入历史报告名称：', currentParameters?.scheme_name || '选址推演报告');
+    const reportName = prompt('请输入历史报告名称：', currentParameters?.scheme_name || '充电设施优化推演报告');
     if (!reportName?.trim()) return;
 
     const button = document.getElementById('saveReportBtn');
@@ -2406,7 +2579,7 @@ document.getElementById('saveReportBtn').addEventListener('click', async () => {
 document.getElementById('exportCsvBtn').addEventListener('click', () => {
     if (!currentResults || currentResults.length === 0) return alert("暂无结果可导出");
     
-    let fileName = prompt("请输入导出文件的名称：", currentParameters?.scheme_name || "选址推演报告");
+    let fileName = prompt("请输入导出文件的名称：", currentParameters?.scheme_name || "充电设施优化推演报告");
     if (!fileName) return;
 
     let csvContent = "data:text/csv;charset=utf-8,\uFEFF"; 

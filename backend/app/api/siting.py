@@ -260,6 +260,7 @@ async def siting_schemes(
     model_type: Optional[SitingModelType] = Query(default=None),
     scheme_name: Optional[str] = Query(default=None),
     created_at: Optional[str] = Query(default=None, description="按 YYYY-MM-DD 过滤"),
+    include_scores: bool = Query(default=False, description="返回独立于比选对象的方案库评分"),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     data = await list_schemes(
@@ -267,6 +268,7 @@ async def siting_schemes(
         model_type.value if model_type else None,
         scheme_name,
         created_at,
+        include_scores=include_scores,
     )
     return JSONResponse(
         jsonable_encoder({"success": True, "message": "", "data": data})

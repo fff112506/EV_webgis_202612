@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +22,11 @@ class Settings(BaseSettings):
     supermap_data_service: str
     supermap_spatial_service: str
     supermap_transportation_service: str = "transportationAnalyst-EV_Platform/rest"
+    community_geoserver_wms_url: str = "http://100.87.199.45:8080/geoserver/wuhan_ev/wms"
+    coverage_road_buffer_m: float = Field(default=50, gt=0, le=1000)
+    coverage_snap_tolerance_m: float = Field(default=300, gt=0, le=5000)
+    coverage_connector_speed_kmh: float = Field(default=5, gt=0)
+    coverage_network_cache_seconds: float = Field(default=300, ge=0)
 
     # Buffer 分析需要
     supermap_spatial_datasource: str

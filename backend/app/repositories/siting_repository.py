@@ -322,6 +322,36 @@ class SitingRepository:
         rows = self.db.execute(text(sql), params).mappings().all()
         return [dict(row) for row in rows]
 
+    def get_evaluation_demand_points(
+        self, weight_field: str, district: Optional[str] = None
+    ) -> tuple[List[Dict[str, Any]], str]:
+        if self.db.execute(text("SELECT to_regclass(:relation)"), {"relation": f"public.{DEMAND_TABLE}"}).scalar():
+            return self.get_demand_points(weight_field, district, None), DEMAND_TABLE
+
+        # The current POI table has no demand weights. Count one unit per POI
+        # and exclude parking, charging facilities and entrances.
+        rows = self.db.execute(
+            text("""
+                SELECT DISTINCT ON (lng_wgs84, lat_wgs84, COALESCE(poi_name, ''))
+                    id AS demand_id,
+                    poi_name AS name,
+                    poi_type,
+                    district,
+                    lng_wgs84 AS longitude,
+                    lat_wgs84 AS latitude,
+                    1.0::double precision AS demand_score,
+                    1.0::double precision AS demand_weight
+                FROM public.charging_demand
+                WHERE lng_wgs84 BETWEEN -180 AND 180
+                  AND lat_wgs84 BETWEEN -90 AND 90
+                  AND COALESCE(poi_type, '') !~ '停车|充电|出入口'
+                  AND (:district IS NULL OR district = :district)
+                ORDER BY lng_wgs84, lat_wgs84, COALESCE(poi_name, ''), id
+            """),
+            {"district": district},
+        ).mappings().all()
+        return [dict(row) for row in rows], "charging_demand"
+
     def count_demand_points(
         self,
         weight_field: str,

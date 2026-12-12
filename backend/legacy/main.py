@@ -1,12 +1,13 @@
 import json
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
 
 # 引入数据库持久化层
@@ -40,6 +41,9 @@ class UserAuthRequest(BaseModel):
     password: str
 
 
+PoiProfile = Literal["parking", "mixed"]
+
+
 class OptimizeRequest(BaseModel):
     budget: float
     w_coverage: float
@@ -49,6 +53,7 @@ class OptimizeRequest(BaseModel):
     max_dist: float
     selected_polygon: Optional[list] = None  # 允许为 null 防止422错误
     mode: str = "poi"
+    poi_profile: Literal["all", "parking", "mixed"] = "all"
     manual_points: list = []
     uploaded_points: list = []
     algorithms: list = ["dynamic"]
@@ -65,11 +70,13 @@ class SaveScenarioRequest(BaseModel):
 # 数据加载与预处理逻辑
 # ==========================================
 def load_and_fix_data():
-    file_path = os.environ.get(
-        "LEGACY_POI_CSV",
-        str(Path(__file__).resolve().parents[1] / "data" / "export.csv"),
-    )
-    if not os.path.exists(file_path):
+    source_root = Path(__file__).resolve().parents[2]
+    local_path = source_root / "backend" / "data" / "export.csv"
+    packaged_path = source_root.parent / "2数据" / "充电站与POI数据" / "export.csv"
+    file_path = Path(os.environ["LEGACY_POI_CSV"]) if os.getenv("LEGACY_POI_CSV") else local_path
+    if file_path == local_path and not file_path.is_file():
+        file_path = packaged_path
+    if not file_path.is_file():
         print(f"数据文件不存在: {file_path}")
         return None
     try:
@@ -118,6 +125,63 @@ def load_and_fix_data():
 
 
 df_global = load_and_fix_data()
+
+
+def build_poi_candidates(pois: pd.DataFrame, profile: PoiProfile) -> pd.DataFrame:
+    tags = {
+        name: pois.get(name, pd.Series("", index=pois.index)).fillna("").str.strip().str.lower()
+        for name in ("amenity", "access", "shop", "leisure", "office")
+    }
+    amenities = tags["amenity"]
+    excluded = amenities.isin(["parking_entrance", "charging_station"])
+    eligible = ~excluded & ~tags["access"].isin(["private", "no"])
+    location = ["lat", "lng"]
+    charger_locations = pd.MultiIndex.from_frame(pois.loc[amenities.eq("charging_station"), location])
+    eligible &= ~pd.MultiIndex.from_frame(pois[location]).isin(charger_locations)
+    parking = pois.loc[eligible & amenities.eq("parking")].assign(category="parking")
+    candidates = parking
+    if profile == "mixed":
+        commercial = tags["shop"].isin(["mall", "supermarket", "department_store"])
+        civic = (
+            tags["leisure"].isin(["stadium", "sports_centre", "sports_hall"])
+            | amenities.isin(["community_centre", "library", "townhall", "hospital"])
+        )
+        office = tags["office"].isin(["company", "research"])
+        references = pois.loc[eligible & ~amenities.eq("parking") & (commercial | civic | office)].copy()
+        references["category"] = np.select(
+            [commercial.loc[references.index], civic.loc[references.index]],
+            ["commercial", "public_facility"],
+            default="office",
+        )
+        # Prefer a mapped parking point over a nearby facility reference.
+        if not parking.empty and not references.empty:
+            meters_per_degree = [111_200, 111_200 * np.cos(np.radians(parking["lat"].median()))]
+            distances, _ = cKDTree(parking[location].to_numpy() * meters_per_degree).query(
+                references[location].to_numpy() * meters_per_degree
+            )
+            references = references.loc[distances > 100]
+        candidates = pd.concat([parking, references])
+
+    candidates = candidates.drop_duplicates(subset=location).copy()
+    if candidates.empty:
+        raise HTTPException(status_code=422, detail="当前 POI 数据中没有符合条件的候选点")
+
+    # Use the same neighborhood size and weight smoothing as grid candidates.
+    # Parking and charging facilities do not contribute to nearby demand.
+    demand = pois.loc[~amenities.isin(["parking", "parking_entrance", "charging_station"])]
+    if demand.empty:
+        candidates["base_weight"] = 1.0
+        return candidates
+
+    nearby = cKDTree(demand[["lat", "lng"]].to_numpy()).query_ball_point(
+        candidates[["lat", "lng"]].to_numpy(), r=0.005
+    )
+    weights = demand["base_weight"].to_numpy()
+    candidates["base_weight"] = [
+        np.log1p(weights[indices].sum()) * 5.0 if indices else 1.0
+        for indices in nearby
+    ]
+    return candidates
 
 
 def build_candidate_preview(target_df: pd.DataFrame, limit: int = 500) -> list[dict]:
@@ -175,15 +239,27 @@ def login(req: UserAuthRequest):
     return {"status": "success", "user_id": u_id, "username": req.username}
 
 
+@router.get("/api/poi-candidates/preview")
+def preview_poi_candidates(profile: PoiProfile = "parking"):
+    if df_global is None:
+        raise HTTPException(status_code=503, detail="POI 数据未加载，请检查数据文件")
+    candidates = build_poi_candidates(df_global, profile)
+    return {
+        "total": len(candidates),
+        "counts": {str(category): int(count) for category, count in candidates["category"].value_counts().items()},
+        "points": build_candidate_preview(candidates),
+    }
+
+
 @router.post("/api/optimize")
 def optimize(req: OptimizeRequest):
     if df_global is None:
-        raise HTTPException(status_code=500, detail="数据集加载异常")
+        raise HTTPException(status_code=503, detail="POI 数据未加载，请检查数据文件")
 
     real_pois = df_global[["lat", "lng", "base_weight"]].values
 
     if req.mode == "poi":
-        target_df = df_global.copy()
+        target_df = build_poi_candidates(df_global, req.poi_profile) if req.poi_profile != "all" else df_global.copy()
     elif req.mode == "grid":
         if req.selected_polygon:
             poly = Polygon([(p[1], p[0]) for p in req.selected_polygon[0]])

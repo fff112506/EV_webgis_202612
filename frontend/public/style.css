@@ -530,6 +530,7 @@ body { overflow: hidden; background: #000; }
 .result-map-legend {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 14px;
     padding: 10px 16px;
     border-top: 1px solid rgba(133, 186, 211, .12);
@@ -543,22 +544,29 @@ body { overflow: hidden; background: #000; }
     border-radius: 50%;
     background: rgba(174, 191, 201, .55);
 }
+.legend-poi-coverage {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #8fa5b3;
+    border-radius: 50%;
+    background: rgba(143, 165, 179, .15);
+}
 .legend-recommended,
 .legend-consensus {
     display: inline-grid;
     width: 17px;
     height: 17px;
     place-items: center;
-    border: 1px solid #d8f7f8;
+    border: 1px solid #fff6f1;
     border-radius: 50%;
-    background: #188894;
+    background: #704b86;
     color: #fff;
     font-size: 8px;
     font-style: normal;
 }
 .legend-consensus {
-    border: 2px solid #58dce2;
-    background: #102733;
+    border: 2px solid #e1b5cc;
+    background: #573b5b;
 }
 .result-site-detail {
     padding: 14px 16px 16px;

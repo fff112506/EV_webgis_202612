@@ -5,6 +5,6 @@ export function analyzeCoverage(data) {
     url: '/api/v1/coverage/analyze',
     method: 'post',
     data,
-    timeout: 60000,
+    timeout: 120000,
   })
 }

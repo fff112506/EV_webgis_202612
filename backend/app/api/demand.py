@@ -1,12 +1,9 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.schemas.demand import DemandHotspotRequest
-from app.services.demand_service import (
-    analyze_demand_hotspot,
-    get_demand_hotspot_result,
-)
+from app.services.demand_service import analyze_demand_hotspot
 
 router = APIRouter(
     prefix="/api/v1/demand",
@@ -22,24 +19,6 @@ async def demand_hotspot(
     result = await analyze_demand_hotspot(
         db=db,
         request=request,
-    )
-
-    return {
-        "code": 0,
-        "message": "success",
-        "data": result,
-    }
-
-
-@router.get("/hotspot/result")
-async def demand_hotspot_result(
-    dataset_name: str = Query(
-        default="demand_hotspot_result",
-        description="热点分析结果数据集名称",
-    ),
-) -> dict:
-    result = await get_demand_hotspot_result(
-        dataset_name=dataset_name,
     )
 
     return {
