@@ -4,10 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>城市充电基础设施决策平台</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <link rel="stylesheet" href="/workspace-theme.css">
-    <link rel="stylesheet" href="/style.css?v=20261213-responsive-navigation">
+    <link rel="stylesheet" href="/style.css?v=20261213-openlayers-portal">
 </head>
 <body>
     <svg class="nav-icon-defs" aria-hidden="true" focusable="false">
@@ -120,7 +118,7 @@
             <button id="home-map-reset" type="button">恢复三维视角</button>
         </aside>
     </section>
-    <div id="map2d"></div>
+    <div id="map2d" tabindex="0" aria-label="武汉二维地图"></div>
 
     <aside id="home-overview" class="home-overview" aria-labelledby="home-station-share-title">
         <h2 id="home-station-share-title">充电站点分布</h2>
@@ -752,7 +750,7 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261213-wuhan-boundary"></script>
+    <script type="module" src="/src/portal.js"></script>
     <script type="module" src="/src/home-map.js"></script>
     
 <!-- Coze 智能体显示位置 -->

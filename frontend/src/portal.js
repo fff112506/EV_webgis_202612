@@ -1,3 +1,18 @@
+import 'ol/ol.css';
+import Feature from 'ol/Feature.js';
+import OlMap from 'ol/Map.js';
+import Overlay from 'ol/Overlay.js';
+import View from 'ol/View.js';
+import { createEmpty, extend, isEmpty } from 'ol/extent.js';
+import Point from 'ol/geom/Point.js';
+import { circular } from 'ol/geom/Polygon.js';
+import VectorLayer from 'ol/layer/Vector.js';
+import VectorSource from 'ol/source/Vector.js';
+import { fromLonLat, toLonLat } from 'ol/proj.js';
+import { Circle as CircleStyle, Fill, Icon, Stroke, Style } from 'ol/style.js';
+import { createTiandituLayers } from './tianditu.js';
+import { createWuhanBoundaryLayer } from './wuhan-boundary.js';
+
 const API_BASE = window.location.origin;
 const CHARGING_API_BASE = window.location.origin;
 const INPUT_API_BASE = `${CHARGING_API_BASE}/api/v1/input`;
@@ -89,7 +104,7 @@ function openSelectionSidebar() {
     if (resultMapTools) resultMapTools.hidden = true;
     renderSchemeGuide();
     document.querySelectorAll('.dropdown-content').forEach(dropdown => dropdown.classList.remove('show-dropdown'));
-    setTimeout(() => map2d.invalidateSize(), 200);
+    setTimeout(() => map2d.updateSize(), 200);
 }
 
 function closeSelectionSidebar() {
@@ -313,7 +328,7 @@ document.getElementById('scheme-guide-reset').addEventListener('click', () => {
     manualPoints = [];
     uploadPoints = [];
     manualMarkersLayer.clearLayers();
-    uploadPreviewLayer.clearLayers();
+    csvLayer.getSource().clear();
     clearPoiCandidatePreview();
     document.getElementById('upload_file').value = '';
     document.getElementById('upload_preview_area').style.display = 'none';
@@ -1751,7 +1766,10 @@ function setMapView(view) {
     document.getElementById('home-overview').hidden = view !== 'home';
     document.getElementById('home-map').hidden = view !== 'home';
     document.getElementById('map2d').style.display = view === '2d' ? 'block' : 'none';
-    if (view !== '2d') document.getElementById('result-map-tools').hidden = true;
+    if (view !== '2d') {
+        document.getElementById('result-map-tools').hidden = true;
+        mapTooltip.setPosition(undefined);
+    }
 }
 
 function showHome() {
@@ -1786,44 +1804,77 @@ if (initialView === 'temporal') {
 // ==========================================
 // 2. 初始化 与天地图底图
 // ==========================================
-const TDT_TOKEN = 'e8180456508075796e0aacfd2517137c';
-const map2d = L.map('map2d').setView([30.5928, 114.3055], 11);
-map2d.attributionControl.setPrefix('<a href="https://leafletjs.com/" title="A JavaScript library for interactive maps">Leaflet</a>');
-const tiandituLayerOptions = {
-    subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'],
-    maxZoom: 18,
-    attribution: '地图数据 © 天地图'
-};
-L.tileLayer(
-    `https://t{s}.tianditu.gov.cn/DataServer?T=vec_w&x={x}&y={y}&l={z}&tk=${TDT_TOKEN}`,
-    tiandituLayerOptions
-).addTo(map2d);
-L.tileLayer(
-    `https://t{s}.tianditu.gov.cn/DataServer?T=cva_w&x={x}&y={y}&l={z}&tk=${TDT_TOKEN}`,
-    tiandituLayerOptions
-).addTo(map2d);
+const mapView = new View({ center: fromLonLat([114.3055, 30.5928]), zoom: 11, maxZoom: 18 });
+const tooltipElement = document.createElement('div');
+tooltipElement.className = 'portal-map-tooltip';
+const mapTooltip = new Overlay({
+    element: tooltipElement, positioning: 'bottom-center', offset: [0, -10], stopEvent: false
+});
 
-const wuhanBoundaryPane = map2d.createPane('wuhanBoundary');
-wuhanBoundaryPane.style.zIndex = '390';
-wuhanBoundaryPane.style.pointerEvents = 'none';
-fetch('/api/v1/supply-demand/home-map/boundary')
-    .then(response => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json();
-    })
-    .then(feature => {
-        const options = { pane: 'wuhanBoundary', interactive: false };
-        L.geoJSON(feature, { ...options, style: { color: '#ffffff', weight: 4.5, opacity: 0.9 } }).addTo(map2d);
-        L.geoJSON(feature, { ...options, style: { color: '#176877', weight: 2.5, opacity: 1 } }).addTo(map2d);
-    })
-    .catch(error => console.warn('Wuhan city boundary could not be loaded', error));
+const coverageLayer = new VectorLayer({ source: new VectorSource() });
+const selectedCoverageLayer = new VectorLayer({ source: new VectorSource() });
+const candidateLayer = new VectorLayer({ source: new VectorSource() });
+const csvLayer = new VectorLayer({ source: new VectorSource() });
+const poiLayer = new VectorLayer({ source: new VectorSource() });
+const manualLayer = new VectorLayer({ source: new VectorSource() });
+const resultLayer = new VectorLayer({ source: new VectorSource() });
+const interactiveLayers = [poiLayer, manualLayer, resultLayer];
+const map2d = new OlMap({
+    target: 'map2d',
+    view: mapView,
+    overlays: [mapTooltip],
+    layers: [
+        ...createTiandituLayers(), createWuhanBoundaryLayer(),
+        coverageLayer, selectedCoverageLayer, candidateLayer, csvLayer,
+        ...interactiveLayers
+    ]
+});
 
-// 模式面板切换逻辑
+function fitMapPoints(features, padding = 24, maxZoom = 15) {
+    const bounds = createEmpty();
+    features.forEach(feature => extend(bounds, feature.getGeometry().getExtent()));
+    if (!isEmpty(bounds)) mapView.fit(bounds, { padding: Array(4).fill(padding), maxZoom });
+}
+
+function pointFeature(lat, lng, style, properties = {}) {
+    const feature = new Feature({ ...properties, geometry: new Point(fromLonLat([lng, lat])) });
+    feature.setStyle(style);
+    return feature;
+}
+
+function translucentHex(color, opacity) {
+    return color + Math.round(opacity * 255).toString(16).padStart(2, '0');
+}
+
+function dotStyle(radius, color, opacity, width = 2) {
+    return new Style({
+        image: new CircleStyle({
+            radius, stroke: new Stroke({ color, width }),
+            fill: new Fill({ color: translucentHex(color, opacity) })
+        })
+    });
+}
+
+function coverageFeature(lat, lng, radiusKm, color, selected = false) {
+    const geometry = circular([lng, lat], radiusKm * 1000).transform('EPSG:4326', 'EPSG:3857');
+    const feature = new Feature(geometry);
+    feature.setStyle(new Style({
+        stroke: new Stroke({ color: translucentHex(color, selected ? .68 : .46), width: selected ? 1.5 : 1 }),
+        fill: new Fill({ color: translucentHex(color, selected ? .15 : .10) })
+    }));
+    return feature;
+}
+
+function showMapTooltip(feature) {
+    tooltipElement.textContent = feature.get('tooltip');
+    mapTooltip.setPosition(feature.getGeometry().getCoordinates());
+}
+
+const manualPointStyle = dotStyle(7, '#176877', .85);
+const csvPointStyle = dotStyle(5, '#00E5FF', .2);
+const candidatePointStyle = dotStyle(2, '#91a4af', .45, 1);
 let manualPoints = [];
 let uploadPoints = [];
-let manualMarkersLayer = L.layerGroup().addTo(map2d);
-let uploadPreviewLayer = L.featureGroup().addTo(map2d);
-const poiCandidatePreviewLayer = L.featureGroup().addTo(map2d);
 const poiCandidateStatus = document.getElementById('poi-candidate-status');
 const poiIncludeFacilities = document.getElementById('poi_include_facilities');
 const poiCandidateStyles = {
@@ -1840,7 +1891,8 @@ function getPoiCandidateProfile() {
 
 function clearPoiCandidatePreview() {
     poiCandidateRequest?.abort();
-    poiCandidatePreviewLayer.clearLayers();
+    poiLayer.getSource().clear();
+    mapTooltip.setPosition(undefined);
     poiCandidateStatus.textContent = '';
 }
 
@@ -1851,7 +1903,8 @@ document.getElementById('preview-poi-candidates').addEventListener('click', asyn
     const request = new AbortController();
     poiCandidateRequest = request;
     button.disabled = true;
-    poiCandidatePreviewLayer.clearLayers();
+    poiLayer.getSource().clear();
+    mapTooltip.setPosition(undefined);
     poiCandidateStatus.textContent = '正在筛选设施候选点…';
 
     try {
@@ -1862,17 +1915,11 @@ document.getElementById('preview-poi-candidates').addEventListener('click', asyn
         result.points.forEach(point => {
             const { label, color } = poiCandidateStyles[point.category];
             const basis = point.category === 'parking' ? label : `${label}参考点，停车条件待核查`;
-            const marker = L.circleMarker([point.lat, point.lng], {
-                radius: 5,
-                color,
-                fillOpacity: 0.65
-            }).bindTooltip(`${basis} · 周边估算需求权重 ${point.base_weight.toFixed(1)}`)
-                .addTo(poiCandidatePreviewLayer);
-            marker.on('click', () => marker.openTooltip());
+            poiLayer.getSource().addFeature(pointFeature(point.lat, point.lng, dotStyle(5, color, .65), {
+                tooltip: `${basis} · 周边估算需求权重 ${point.base_weight.toFixed(1)}`
+            }));
         });
-        if (poiCandidatePreviewLayer.getLayers().length) {
-            map2d.fitBounds(poiCandidatePreviewLayer.getBounds(), { padding: [24, 24], maxZoom: 15 });
-        }
+        fitMapPoints(poiLayer.getSource().getFeatures());
         const previewCount = result.points.length;
         const summary = previewCount < result.total
             ? `共 ${result.total} 个候选点，地图预览 ${previewCount} 个。`
@@ -1894,35 +1941,63 @@ document.getElementById('preview-poi-candidates').addEventListener('click', asyn
 document.getElementById('candidate_mode').addEventListener('change', (e) => {
     syncCandidateModePanels();
     if (e.target.value !== 'poi') clearPoiCandidatePreview();
-    if (e.target.value !== 'manual') { map2d.getContainer().style.cursor = ''; } 
-    else { map2d.getContainer().style.cursor = 'crosshair'; }
+    mapTooltip.setPosition(undefined);
+    map2d.getViewport().style.cursor = e.target.value === 'manual' ? 'crosshair' : '';
 });
 
-// ==========================================
-// ★ 新增功能：单独删除手动打点 ★
-// ==========================================
-map2d.on('click', function(e) {
-    if (document.getElementById('candidate_mode').value === 'manual') {
-        const lat = e.latlng.lat;
-        const lng = e.latlng.lng;
-        manualPoints.push([lat, lng]);
+function mapFeatureAtPixel(pixel) {
+    return map2d.forEachFeatureAtPixel(pixel, feature => feature, {
+        layerFilter: layer => interactiveLayers.includes(layer),
+        hitTolerance: 4
+    });
+}
 
-        const marker = L.marker([lat, lng]).addTo(manualMarkersLayer);
-        marker.bindTooltip('点击可删除该点').openTooltip();
+map2d.on('pointermove', event => {
+    const feature = event.dragging ? null : mapFeatureAtPixel(event.pixel);
+    if (feature?.get('tooltip')) showMapTooltip(feature);
+    else mapTooltip.setPosition(undefined);
+});
+map2d.getViewport().addEventListener('pointerleave', () => mapTooltip.setPosition(undefined));
 
-        marker.on('click', function() {
-            manualMarkersLayer.removeLayer(marker);
-            manualPoints = manualPoints.filter(point => point[0] !== lat || point[1] !== lng);
-        });
+map2d.on('singleclick', event => {
+    const feature = mapFeatureAtPixel(event.pixel);
+    if (feature?.get('selectSite')) {
+        feature.get('selectSite')();
+        return;
     }
+    if (feature?.get('manualPoint')) {
+        const point = feature.get('manualPoint');
+        manualLayer.getSource().removeFeature(feature);
+        manualPoints = manualPoints.filter(existing => existing !== point);
+        mapTooltip.setPosition(undefined);
+        return;
+    }
+    if (feature?.get('tooltip')) {
+        showMapTooltip(feature);
+        return;
+    }
+    if (!document.getElementById('result-map-tools').hidden) {
+        clearSelectedResultSite();
+        return;
+    }
+    if (!document.getElementById('selection-sidebar').classList.contains('is-active')
+        || document.getElementById('candidate_mode').value !== 'manual') return;
+    const [lng, lat] = toLonLat(event.coordinate);
+    const point = [lat, lng];
+    manualPoints.push(point);
+    const marker = pointFeature(lat, lng, manualPointStyle, {
+        manualPoint: point, tooltip: '\u70b9\u51fb\u53ef\u5220\u9664\u8be5\u70b9'
+    });
+    manualLayer.getSource().addFeature(marker);
+    showMapTooltip(marker);
 });
-// 依然保留一键清空全部的功能
+
 document.getElementById('clearManualBtn').addEventListener('click', () => {
     manualPoints = [];
-    manualMarkersLayer.clearLayers();
+    manualLayer.getSource().clear();
+    mapTooltip.setPosition(undefined);
 });
 
-// CSV 文件上传与解析
 document.getElementById('upload_file').addEventListener('change', async function() {
     if (!this.files.length) return;
     try {
@@ -1949,21 +2024,15 @@ document.getElementById('upload_file').addEventListener('change', async function
 });
 
 document.getElementById('btnPreviewCsv').addEventListener('click', () => {
-    uploadPreviewLayer.clearLayers();
-    uploadPoints.forEach(pt => {
-        L.circleMarker([pt[0], pt[1]], {
-            radius: 5,
-            color: '#00E5FF'
-        }).addTo(uploadPreviewLayer);
-    });
-    if (uploadPoints.length > 0) {
-        map2d.fitBounds(uploadPreviewLayer.getBounds());
-    }
+    const source = csvLayer.getSource();
+    source.clear();
+    source.addFeatures(uploadPoints.map(([lat, lng]) => pointFeature(lat, lng, csvPointStyle)));
+    fitMapPoints(source.getFeatures());
 });
 document.getElementById('btnDeleteCsv').addEventListener('click', () => {
     document.getElementById('upload_file').value = '';
     uploadPoints = [];
-    uploadPreviewLayer.clearLayers();
+    csvLayer.getSource().clear();
     document.getElementById('upload_preview_area').style.display = 'none';
 });
 
@@ -1972,9 +2041,6 @@ document.getElementById('btnDeleteCsv').addEventListener('click', () => {
 // ==========================================
 let resultMarkers = [];
 let consensusMarkers = [];
-let candidateLayer = null;
-let resultCoverageLayer = null;
-let selectedServiceArea = null;
 let selectedResultMarker = null;
 let selectedResultIndex = null;
 let selectedConsensusGroupIndex = null;
@@ -2102,12 +2168,14 @@ function createResultMarkerImage(color, label, consensus = false) {
 }
 
 function clearSelectedResultSite() {
-    selectedResultMarker?.setZIndexOffset(0);
+    if (selectedResultMarker) {
+        selectedResultMarker.getStyle().setZIndex(0);
+        selectedResultMarker.changed();
+    }
     selectedResultMarker = null;
     selectedResultIndex = null;
     selectedConsensusGroupIndex = null;
-    selectedServiceArea?.remove();
-    selectedServiceArea = null;
+    selectedCoverageLayer.getSource().clear();
     const detail = document.getElementById('result-site-detail');
     if (detail) detail.hidden = true;
     document.querySelectorAll('#result-tbody tr').forEach(row => row.classList.remove('is-selected'));
@@ -2115,14 +2183,11 @@ function clearSelectedResultSite() {
 
 function clearResultMapLayers() {
     clearSelectedResultSite();
-    resultMarkers.forEach(marker => marker.remove());
-    consensusMarkers.forEach(marker => marker.remove());
     resultMarkers = [];
     consensusMarkers = [];
-    candidateLayer?.remove();
-    candidateLayer = null;
-    resultCoverageLayer?.remove();
-    resultCoverageLayer = null;
+    resultLayer.getSource().clear();
+    candidateLayer.getSource().clear();
+    coverageLayer.getSource().clear();
 }
 
 function setResultToggle(buttonId, active) {
@@ -2133,18 +2198,13 @@ function setResultToggle(buttonId, active) {
 }
 
 function updateResultLayerVisibility() {
-    resultMarkers.forEach(marker => {
-        const visible = !showConsensusOnly
-            && (activeResultAlgorithm === 'all' || marker.options.algorithm === activeResultAlgorithm);
-        if (visible) marker.addTo(map2d);
-        else marker.remove();
-    });
-    consensusMarkers.forEach(marker => {
-        if (showConsensusOnly) marker.addTo(map2d);
-        else marker.remove();
-    });
-    if (showCandidatePoints) candidateLayer?.addTo(map2d);
-    else candidateLayer?.remove();
+    const visibleSites = showConsensusOnly ? consensusMarkers : resultMarkers.filter(
+        marker => activeResultAlgorithm === 'all' || marker.get('algorithm') === activeResultAlgorithm
+    );
+    const source = resultLayer.getSource();
+    source.clear();
+    source.addFeatures(visibleSites);
+    candidateLayer.setVisible(showCandidatePoints);
     renderResultCoverage();
     document.querySelectorAll('#result-algorithm-filters button').forEach(button => {
         button.classList.toggle('is-active', !showConsensusOnly && button.dataset.algorithm === activeResultAlgorithm);
@@ -2160,16 +2220,14 @@ function resultCoverageRadius(item) {
 }
 
 function renderResultCoverage() {
-    resultCoverageLayer?.remove();
-    resultCoverageLayer = null;
+    coverageLayer.getSource().clear();
     if (!showResultCoverage) return;
 
-    const visibleMarkers = showConsensusOnly ? consensusMarkers : resultMarkers;
+    const visibleMarkers = resultLayer.getSource().getFeatures();
     const circles = [];
     const seen = new Set();
     visibleMarkers.forEach(marker => {
-        if (!map2d.hasLayer(marker)) return;
-        const item = currentResults[marker.options.resultIndex];
+        const item = currentResults[marker.get('resultIndex')];
         const radius = resultCoverageRadius(item);
         const lat = Number(item.lat);
         const lng = Number(item.lng);
@@ -2178,17 +2236,9 @@ function renderResultCoverage() {
         if (seen.has(key)) return;
         seen.add(key);
         const color = showConsensusOnly ? consensusResultColor : (algoColorCssMap[item.algorithm] || fallbackResultColor);
-        circles.push(L.circle([lat, lng], {
-            radius: radius * 1000,
-            color,
-            weight: 1,
-            opacity: .46,
-            fillColor: color,
-            fillOpacity: .10,
-            interactive: false
-        }));
+        circles.push(coverageFeature(lat, lng, radius, color));
     });
-    resultCoverageLayer = L.featureGroup(circles).addTo(map2d).bringToBack();
+    coverageLayer.getSource().addFeatures(circles);
 }
 
 function renderResultAlgorithmFilters(results) {
@@ -2205,27 +2255,23 @@ function renderResultAlgorithmFilters(results) {
 }
 
 function renderCandidatePoints(candidates) {
-    candidateLayer = L.layerGroup();
     candidates.forEach(item => {
         const lat = Number(item.lat);
         const lng = Number(item.lng);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-        L.circleMarker([lat, lng], {
-            radius: 2, color: '#91a4af', weight: 1, fillOpacity: .45, interactive: false
-        }).addTo(candidateLayer);
+        candidateLayer.getSource().addFeature(pointFeature(lat, lng, candidatePointStyle));
     });
 }
 
 function resultMarker(lat, lng, color, label, consensus = false) {
-    const width = consensus ? 40 : 35;
-    const height = consensus ? 46 : 40;
-    return L.marker([lat, lng], {
-        icon: L.icon({
-            iconUrl: createResultMarkerImage(color, label, consensus),
-            iconSize: [width, height],
-            iconAnchor: [width / 2, height]
+    return pointFeature(lat, lng, new Style({
+        image: new Icon({
+            src: createResultMarkerImage(color, label, consensus),
+            width: consensus ? 40 : 35,
+            height: consensus ? 46 : 40,
+            anchor: [.5, .94]
         })
-    });
+    }));
 }
 
 function renderPoiCoverageList(coveragePoi) {
@@ -2253,7 +2299,8 @@ function selectResultSite(index, options = {}) {
         ? options.consensusGroupIndex
         : null;
     if (marker) {
-        marker.setZIndexOffset(1000);
+        marker.getStyle().setZIndex(1000);
+        marker.changed();
         selectedResultMarker = marker;
     }
     const lat = Number(item.lat);
@@ -2279,17 +2326,9 @@ function selectResultSite(index, options = {}) {
     document.querySelector(`#result-tbody tr[data-result-index="${index}"]`)?.classList.add('is-selected');
     if (showResultCoverage && radius && Number.isFinite(lat) && Number.isFinite(lng)) {
         const color = group ? consensusResultColor : (algoColorCssMap[item.algorithm] || fallbackResultColor);
-        selectedServiceArea = L.circle([lat, lng], {
-            radius: radius * 1000,
-            color,
-            weight: 1.5,
-            opacity: .68,
-            fillColor: color,
-            fillOpacity: .15,
-            interactive: false
-        }).addTo(map2d).bringToBack();
+        selectedCoverageLayer.getSource().addFeature(coverageFeature(lat, lng, radius, color, true));
     }
-    if (options.flyTo) map2d.panTo([lat, lng]);
+    if (options.flyTo) mapView.setCenter(fromLonLat([lng, lat]));
 }
 
 function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
@@ -2302,7 +2341,7 @@ function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
     currentCandidatePreview = Array.isArray(candidatePreview) ? candidatePreview : [];
     showHome();
     setMapView('2d');
-    map2d.invalidateSize();
+    map2d.updateSize();
     clearResultMapLayers();
     resultRanks = buildResultRanks(results);
     resultConsensusGroups = buildResultConsensusGroups(results);
@@ -2315,18 +2354,21 @@ function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
     results.forEach((item, index) => {
         const color = algoColorCssMap[item.algorithm] || fallbackResultColor;
         const marker = resultMarker(Number(item.lat), Number(item.lng), color, resultRanks[index]);
-        marker.options.algorithm = item.algorithm;
-        marker.options.resultIndex = index;
-        marker.on('click', () => selectResultSite(index, { marker }));
+        marker.setProperties({
+            algorithm: item.algorithm, resultIndex: index,
+            selectSite: () => selectResultSite(index, { marker })
+        });
         resultMarkers.push(marker);
     });
 
     resultConsensusGroups.forEach((group, groupIndex) => {
         const marker = resultMarker(group.center.lat, group.center.lng, consensusResultColor, group.algorithms.length, true);
-        marker.options.resultIndex = group.representativeIndex;
-        marker.on('click', () => selectResultSite(group.representativeIndex, {
-            consensusGroup: group, consensusGroupIndex: groupIndex, marker
-        }));
+        marker.setProperties({
+            resultIndex: group.representativeIndex,
+            selectSite: () => selectResultSite(group.representativeIndex, {
+                consensusGroup: group, consensusGroupIndex: groupIndex, marker
+            })
+        });
         consensusMarkers.push(marker);
     });
 
@@ -2344,8 +2386,7 @@ function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
     }
     updateResultLayerVisibility();
 
-    const bounds = L.latLngBounds(resultMarkers.map(marker => marker.getLatLng()));
-    if (bounds.isValid()) map2d.fitBounds(bounds, { padding: [36, 36], maxZoom: 14 });
+    fitMapPoints(resultMarkers, 36, 14);
     renderTable(results);
     const firstVisibleIndex = results.findIndex(item => activeResultAlgorithm === 'all' || item.algorithm === activeResultAlgorithm);
     if (firstVisibleIndex >= 0) selectResultSite(firstVisibleIndex);
@@ -2394,10 +2435,6 @@ document.getElementById('result-service-toggle')?.addEventListener('click', () =
 });
 
 document.getElementById('result-site-detail-close')?.addEventListener('click', clearSelectedResultSite);
-
-map2d.on('click', () => {
-    if (!document.getElementById('result-map-tools')?.hidden && currentResults) clearSelectedResultSite();
-});
 
 document.getElementById('calcBtn').addEventListener('click', async () => {
     const selectedMode = document.getElementById('candidate_mode').value;
@@ -2507,7 +2544,7 @@ document.getElementById('btnReselect').addEventListener('click', () => {
     document.getElementById('result-summary').innerHTML = '已重置，请重新推演。';
     
     setMapView('2d');
-    setTimeout(() => map2d.invalidateSize(), 200);
+    setTimeout(() => map2d.updateSize(), 200);
     
     closeModal('modal-result');
     setSchemeGuideStep(4);
@@ -2596,4 +2633,11 @@ document.getElementById('exportCsvBtn').addEventListener('click', () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+});
+
+// Expose the portal actions used by inline navigation handlers.
+Object.assign(window, {
+    toggleDropdown, openDataInputModule, openStorageModule, showHome, openChargingModule,
+    openSpatiotemporalModule, openOperationsModule, openSupplyDemandView, openSelectionSidebar,
+    closeModal
 });
