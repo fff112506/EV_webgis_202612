@@ -6,12 +6,18 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.services.charging_station_service import (
     get_charging_stations,
+    get_map_stations,
 )
 
 router = APIRouter(
     prefix="/api/v1",
     tags=["充电站"],
 )
+
+
+@router.get("/charging-stations/home-map")
+def home_map_stations(db: Session = Depends(get_db)):
+    return {"data": get_map_stations(db)}
 
 
 @router.get("/charging-stations")

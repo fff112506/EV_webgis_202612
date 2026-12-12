@@ -3,11 +3,13 @@ import json
 import logging
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path as FilePath
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Request
 from fastapi.responses import FileResponse, Response
+from shapely.geometry import mapping, shape
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -76,6 +78,64 @@ def build_city_water(db: Session):
         "scope": "武汉市区级边界合并范围",
         "crs": "EPSG:4326",
     }
+
+
+@lru_cache(maxsize=1)
+def home_water_geometry(cache_modified_ns):
+    context = json.loads(CITY_WATER_CACHE.read_text(encoding="utf-8"))
+    features = []
+    for feature in context["data"]["features"]:
+        geometry = shape(feature["geometry"])
+        if feature["properties"]["kind"] == "water" and geometry.area < 0.000025:
+            continue
+        features.append({**feature, "geometry": mapping(geometry.simplify(0.001))})
+    return {"data": {"type": "FeatureCollection", "features": features}}
+
+
+@router.get("/home-map")
+def home_map(db: Session = Depends(get_db)):
+    if not CITY_WATER_CACHE.is_file():
+        city_water(db)
+    return home_water_geometry(CITY_WATER_CACHE.stat().st_mtime_ns)
+
+
+@router.get("/home-map/labels")
+def home_map_labels(db: Session = Depends(get_db)):
+    names = ("黄陂区", "新洲区", "江夏区", "蔡甸区", "东西湖区", "洪山区")
+    rows = db.execute(text("""
+        SELECT name, ST_X(point) AS longitude, ST_Y(point) AS latitude
+        FROM (
+            SELECT name, ST_PointOnSurface(ST_Transform(geom, 4326)) AS point
+            FROM public.wh_district
+            WHERE name IN :names AND geom IS NOT NULL AND NOT ST_IsEmpty(geom)
+        ) AS districts
+        ORDER BY name
+    """), {"names": names}).mappings()
+    return {"data": [
+        {"name": row["name"], "coordinates": [row["longitude"], row["latitude"]]}
+        for row in rows
+    ]}
+
+
+@router.get("/home-map/roads")
+def home_map_roads(db: Session = Depends(get_db)):
+    geometry = db.execute(text("""
+        WITH city AS MATERIALIZED (
+            SELECT ST_SimplifyPreserveTopology(ST_UnaryUnion(ST_Collect(geom)), 0.0004) AS geom
+            FROM public.wh_district
+        ), lines AS (
+            SELECT CASE WHEN ST_ContainsProperly(city.geom, r.geom) THEN r.geom
+                ELSE ST_CollectionExtract(ST_Intersection(r.geom, city.geom), 2) END AS geom
+            FROM public."cWH_road" r CROSS JOIN city
+            WHERE r.fclass IN ('motorway', 'trunk', 'primary')
+              AND ST_Intersects(r.geom, city.geom)
+        )
+        SELECT ST_AsGeoJSON(ST_SimplifyPreserveTopology(
+            ST_LineMerge(ST_Collect(geom)), 0.00018
+        ), 5)
+        FROM lines WHERE NOT ST_IsEmpty(geom)
+    """)).scalar()
+    return {"data": json.loads(geometry) if geometry else None}
 
 
 @router.get("/population-sources")

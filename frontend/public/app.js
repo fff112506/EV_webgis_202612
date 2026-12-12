@@ -82,8 +82,7 @@ function openSelectionSidebar() {
     closeDataInputModule();
     closeStorageModule();
     closeModal('modal-result');
-    document.getElementById('cesiumContainer').style.display = 'none';
-    document.getElementById('map2d').style.display = 'block';
+    setMapView('2d');
     const sidebar = document.getElementById('selection-sidebar');
     sidebar.classList.add('is-active');
     sidebar.setAttribute('aria-hidden', 'false');
@@ -349,8 +348,7 @@ function openChargingModule(view = 'hotspot') {
     }
     status.textContent = '正在连接分析服务...';
 
-    document.getElementById('cesiumContainer').style.display = 'none';
-    document.getElementById('map2d').style.display = 'none';
+    setMapView('module');
     document.querySelectorAll('.floating-modal').forEach(modal => {
         modal.style.display = 'none';
     });
@@ -489,8 +487,7 @@ function openSpatiotemporalModule() {
     closeDataInputModule();
     closeStorageModule();
     closeSelectionSidebar();
-    document.getElementById('cesiumContainer').style.display = 'none';
-    document.getElementById('map2d').style.display = 'none';
+    setMapView('module');
     document.querySelectorAll('.floating-modal').forEach(modal => { modal.style.display = 'none'; });
     document.querySelectorAll('.dropdown-content').forEach(dropdown => dropdown.classList.remove('show-dropdown'));
     const module = document.getElementById('spatiotemporal-module');
@@ -1320,8 +1317,7 @@ function openOperationsModule() {
     closeDataInputModule();
     closeStorageModule();
     closeSelectionSidebar();
-    document.getElementById('cesiumContainer').style.display = 'none';
-    document.getElementById('map2d').style.display = 'none';
+    setMapView('module');
     document.querySelectorAll('.floating-modal').forEach(modal => { modal.style.display = 'none'; });
     document.querySelectorAll('.dropdown-content').forEach(dropdown => dropdown.classList.remove('show-dropdown'));
     const module = document.getElementById('operations-module');
@@ -1393,8 +1389,7 @@ function openDataInputModule() {
     closeOperationsModule();
     closeStorageModule();
     closeSelectionSidebar();
-    document.getElementById('cesiumContainer').style.display = 'none';
-    document.getElementById('map2d').style.display = 'none';
+    setMapView('module');
     document.querySelectorAll('.floating-modal').forEach(modal => { modal.style.display = 'none'; });
     document.querySelectorAll('.dropdown-content').forEach(dropdown => dropdown.classList.remove('show-dropdown'));
     const module = document.getElementById('data-input-module');
@@ -1671,8 +1666,7 @@ function openStorageModule() {
     closeOperationsModule();
     closeDataInputModule();
     closeSelectionSidebar();
-    document.getElementById('cesiumContainer').style.display = 'none';
-    document.getElementById('map2d').style.display = 'none';
+    setMapView('module');
     document.querySelectorAll('.floating-modal').forEach(modal => { modal.style.display = 'none'; });
     document.querySelectorAll('.dropdown-content').forEach(dropdown => dropdown.classList.remove('show-dropdown'));
     const module = document.getElementById('storage-module');
@@ -1710,7 +1704,7 @@ document.getElementById('storage-restore-btn').addEventListener('click', () => {
     const report = storageState.selectedReport;
     if (!report) return;
     currentParameters = report.parameters || {};
-    renderResultsOn3D(report.results || [], report.scenario_name);
+    renderResultsOnMap(report.results || [], report.scenario_name);
 });
 
 document.getElementById('operations-period').addEventListener('change', event => {
@@ -1724,15 +1718,22 @@ document.querySelectorAll('.rank-tab').forEach(button => button.addEventListener
     renderOperationsDashboard();
 }));
 
-function switchTo3D() {
+function setMapView(view) {
+    document.getElementById('home-overview').hidden = view !== 'home';
+    document.getElementById('home-map').hidden = view !== 'home';
+    document.getElementById('map2d').style.display = view === '2d' ? 'block' : 'none';
+    if (view !== '2d') document.getElementById('result-map-tools').hidden = true;
+}
+
+function showHome() {
     closeChargingModule();
     closeSpatiotemporalModule();
     closeOperationsModule();
     closeDataInputModule();
     closeStorageModule();
     closeSelectionSidebar();
-    document.getElementById('map2d').style.display = 'none';
-    document.getElementById('cesiumContainer').style.display = 'block';
+    closeModal('modal-result');
+    setMapView('home');
 }
 
 document.getElementById('charging-module-frame').addEventListener('load', () => {
@@ -1754,41 +1755,9 @@ if (initialView === 'temporal') {
 }
 
 // ==========================================
-// 2. 初始化 SuperMap3D 与天地图底图
+// 2. 初始化 与天地图底图
 // ==========================================
 const TDT_TOKEN = 'e8180456508075796e0aacfd2517137c';
-const viewer = new Cesium.Viewer('cesiumContainer', {
-    imageryProvider: false,
-    animation: false,
-    timeline: false,
-    geocoder: false,
-    homeButton: false,
-    sceneModePicker: false,
-    baseLayerPicker: false,
-    navigationHelpButton: false,
-    infoBox: false,
-    selectionIndicator: false
-});
-
-viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
-    url: `https://t{s}.tianditu.gov.cn/DataServer?T=vec_w&x={x}&y={y}&l={z}&tk=${TDT_TOKEN}`,
-    subdomains: ['0', '1', '2', '3', '4', '5', '6', '7']
-}));
-viewer.imageryLayers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
-    url: `https://t{s}.tianditu.gov.cn/DataServer?T=cva_w&x={x}&y={y}&l={z}&tk=${TDT_TOKEN}`,
-    subdomains: ['0', '1', '2', '3', '4', '5', '6', '7']
-}));
-viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#dfe5e8');
-viewer.scene.backgroundColor = Cesium.Color.fromCssColorString('#dfe5e8');
-viewer.camera.flyTo({
-    destination: Cesium.Cartesian3.fromDegrees(114.3055, 30.5928, 50000.0),
-    orientation: {
-        heading: 0.0,
-        pitch: Cesium.Math.toRadians(-60.0),
-        roll: 0.0
-    }
-});
-
 const map2d = L.map('map2d').setView([30.5928, 114.3055], 11);
 const tiandituLayerOptions = {
     subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'],
@@ -1886,13 +1855,13 @@ document.getElementById('btnDeleteCsv').addEventListener('click', () => {
 });
 
 // ==========================================
-// 4. 数据发往云端求解，并在三维地图渲染
+// 4. 请求选址计算，并在地图上展示结果
 // ==========================================
-let resultPoints3D = [];
-let consensusPoints3D = [];
-let candidatePoints3D = null;
-let selectedServiceArea3D = null;
-let selectedResultEntity3D = null;
+let resultMarkers = [];
+let consensusMarkers = [];
+let candidateLayer = null;
+let selectedServiceArea = null;
+let selectedResultMarker = null;
 let selectedResultIndex = null;
 let selectedConsensusGroupIndex = null;
 let currentResults = null;
@@ -2017,12 +1986,12 @@ function createResultMarkerImage(color, label, consensus = false) {
 }
 
 function clearSelectedResultSite() {
-    if (selectedResultEntity3D?.billboard) selectedResultEntity3D.billboard.scale = 1;
-    selectedResultEntity3D = null;
+    selectedResultMarker?.setZIndexOffset(0);
+    selectedResultMarker = null;
     selectedResultIndex = null;
     selectedConsensusGroupIndex = null;
-    if (selectedServiceArea3D) viewer.entities.remove(selectedServiceArea3D);
-    selectedServiceArea3D = null;
+    selectedServiceArea?.remove();
+    selectedServiceArea = null;
     const detail = document.getElementById('result-site-detail');
     if (detail) detail.hidden = true;
     document.querySelectorAll('#result-tbody tr').forEach(row => row.classList.remove('is-selected'));
@@ -2030,12 +1999,12 @@ function clearSelectedResultSite() {
 
 function clearResultMapLayers() {
     clearSelectedResultSite();
-    resultPoints3D.forEach(entity => viewer.entities.remove(entity));
-    consensusPoints3D.forEach(entity => viewer.entities.remove(entity));
-    resultPoints3D = [];
-    consensusPoints3D = [];
-    if (candidatePoints3D) viewer.scene.primitives.remove(candidatePoints3D);
-    candidatePoints3D = null;
+    resultMarkers.forEach(marker => marker.remove());
+    consensusMarkers.forEach(marker => marker.remove());
+    resultMarkers = [];
+    consensusMarkers = [];
+    candidateLayer?.remove();
+    candidateLayer = null;
 }
 
 function setResultToggle(buttonId, active) {
@@ -2046,12 +2015,18 @@ function setResultToggle(buttonId, active) {
 }
 
 function updateResultLayerVisibility() {
-    resultPoints3D.forEach(entity => {
-        entity.show = !showConsensusOnly
-            && (activeResultAlgorithm === 'all' || entity.__algorithm === activeResultAlgorithm);
+    resultMarkers.forEach(marker => {
+        const visible = !showConsensusOnly
+            && (activeResultAlgorithm === 'all' || marker.options.algorithm === activeResultAlgorithm);
+        if (visible) marker.addTo(map2d);
+        else marker.remove();
     });
-    consensusPoints3D.forEach(entity => { entity.show = showConsensusOnly; });
-    if (candidatePoints3D) candidatePoints3D.show = showCandidatePoints;
+    consensusMarkers.forEach(marker => {
+        if (showConsensusOnly) marker.addTo(map2d);
+        else marker.remove();
+    });
+    if (showCandidatePoints) candidateLayer?.addTo(map2d);
+    else candidateLayer?.remove();
     document.querySelectorAll('#result-algorithm-filters button').forEach(button => {
         button.classList.toggle('is-active', !showConsensusOnly && button.dataset.algorithm === activeResultAlgorithm);
     });
@@ -2074,19 +2049,26 @@ function renderResultAlgorithmFilters(results) {
 }
 
 function renderCandidatePoints(candidates) {
-    candidatePoints3D = viewer.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+    candidateLayer = L.layerGroup();
     candidates.forEach(item => {
         const lat = Number(item.lat);
         const lng = Number(item.lng);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-        candidatePoints3D.add({
-            position: Cesium.Cartesian3.fromDegrees(lng, lat, 30),
-            pixelSize: 3.5,
-            color: Cesium.Color.fromCssColorString('#91A4AF').withAlpha(.38),
-            outlineColor: Cesium.Color.fromCssColorString('#F1F7F8').withAlpha(.34),
-            outlineWidth: .5,
-            disableDepthTestDistance: Number.POSITIVE_INFINITY
-        });
+        L.circleMarker([lat, lng], {
+            radius: 2, color: '#91a4af', weight: 1, fillOpacity: .45, interactive: false
+        }).addTo(candidateLayer);
+    });
+}
+
+function resultMarker(lat, lng, color, label, consensus = false) {
+    const width = consensus ? 40 : 35;
+    const height = consensus ? 46 : 40;
+    return L.marker([lat, lng], {
+        icon: L.icon({
+            iconUrl: createResultMarkerImage(color, label, consensus),
+            iconSize: [width, height],
+            iconAnchor: [width / 2, height]
+        })
     });
 }
 
@@ -2109,14 +2091,14 @@ function selectResultSite(index, options = {}) {
     if (!item) return;
     clearSelectedResultSite();
     const group = options.consensusGroup || null;
-    const entity = options.entity || resultPoints3D[index];
+    const marker = options.marker || resultMarkers[index];
     selectedResultIndex = index;
     selectedConsensusGroupIndex = Number.isInteger(options.consensusGroupIndex)
         ? options.consensusGroupIndex
         : null;
-    if (entity?.billboard) {
-        entity.billboard.scale = 1.2;
-        selectedResultEntity3D = entity;
+    if (marker) {
+        marker.setZIndexOffset(1000);
+        selectedResultMarker = marker;
     }
     const lat = group ? group.center.lat : Number(item.lat);
     const lng = group ? group.center.lng : Number(item.lng);
@@ -2141,27 +2123,14 @@ function selectResultSite(index, options = {}) {
     }
     document.querySelector(`#result-tbody tr[data-result-index="${index}"]`)?.classList.add('is-selected');
     if (showSelectedServiceArea && radius > 0) {
-        selectedServiceArea3D = viewer.entities.add({
-            position: Cesium.Cartesian3.fromDegrees(lng, lat, 8),
-            ellipse: {
-                semiMajorAxis: radius * 1000,
-                semiMinorAxis: radius * 1000,
-                height: 6,
-                material: Cesium.Color.fromCssColorString(color).withAlpha(.11),
-                outline: true,
-                outlineColor: Cesium.Color.fromCssColorString(color).withAlpha(.82)
-            }
-        });
+        selectedServiceArea = L.circle([lat, lng], {
+            radius: radius * 1000, color, weight: 2, fillOpacity: .11, interactive: false
+        }).addTo(map2d);
     }
-    if (options.flyTo) {
-        viewer.camera.flyTo({
-            destination: Cesium.Cartesian3.fromDegrees(lng, lat, Math.max(2200, radius * 1700)),
-            duration: .7
-        });
-    }
+    if (options.flyTo) map2d.panTo([lat, lng]);
 }
 
-function renderResultsOn3D(results, reportName = '', candidatePreview = []) {
+function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
     if (!Array.isArray(results) || results.length === 0) {
         alert('该报告没有可调用的推荐点位。');
         return;
@@ -2169,7 +2138,9 @@ function renderResultsOn3D(results, reportName = '', candidatePreview = []) {
 
     currentResults = results;
     currentCandidatePreview = Array.isArray(candidatePreview) ? candidatePreview : [];
-    switchTo3D();
+    showHome();
+    setMapView('2d');
+    map2d.invalidateSize();
     clearResultMapLayers();
     resultRanks = buildResultRanks(results);
     resultConsensusGroups = buildResultConsensusGroups(results);
@@ -2181,37 +2152,18 @@ function renderResultsOn3D(results, reportName = '', candidatePreview = []) {
 
     results.forEach((item, index) => {
         const color = algoColorCssMap[item.algorithm] || '#FFFFFF';
-        const entity = viewer.entities.add({
-            position: Cesium.Cartesian3.fromDegrees(Number(item.lng), Number(item.lat), 70.0),
-            billboard: {
-                image: createResultMarkerImage(color, resultRanks[index]),
-                width: 35,
-                height: 40,
-                verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-                disableDepthTestDistance: Number.POSITIVE_INFINITY
-            },
-            name: `${algoShortNameMap[item.algorithm] || item.algorithm} · 第 ${resultRanks[index]} 名`
-        });
-        entity.__resultIndex = index;
-        entity.__algorithm = item.algorithm;
-        resultPoints3D.push(entity);
+        const marker = resultMarker(Number(item.lat), Number(item.lng), color, resultRanks[index]);
+        marker.options.algorithm = item.algorithm;
+        marker.on('click', () => selectResultSite(index, { marker }));
+        resultMarkers.push(marker);
     });
 
     resultConsensusGroups.forEach((group, groupIndex) => {
-        const entity = viewer.entities.add({
-            position: Cesium.Cartesian3.fromDegrees(group.center.lng, group.center.lat, 82),
-            billboard: {
-                image: createResultMarkerImage('#2BC2D2', group.algorithms.length, true),
-                width: 40,
-                height: 46,
-                verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-                disableDepthTestDistance: Number.POSITIVE_INFINITY
-            },
-            show: false,
-            name: `${group.algorithms.length} 种算法共识点`
-        });
-        entity.__consensusGroupIndex = groupIndex;
-        consensusPoints3D.push(entity);
+        const marker = resultMarker(group.center.lat, group.center.lng, '#2BC2D2', group.algorithms.length, true);
+        marker.on('click', () => selectResultSite(group.representativeIndex, {
+            consensusGroup: group, consensusGroupIndex: groupIndex, marker
+        }));
+        consensusMarkers.push(marker);
     });
 
     renderResultAlgorithmFilters(results);
@@ -2228,9 +2180,8 @@ function renderResultsOn3D(results, reportName = '', candidatePreview = []) {
     }
     updateResultLayerVisibility();
 
-    viewer.camera.flyTo({
-        destination: Cesium.Cartesian3.fromDegrees(Number(results[0].lng), Number(results[0].lat), 5000.0)
-    });
+    const bounds = L.latLngBounds(resultMarkers.map(marker => marker.getLatLng()));
+    if (bounds.isValid()) map2d.fitBounds(bounds, { padding: [36, 36], maxZoom: 14 });
     renderTable(results);
     if (reportName) {
         document.getElementById('result-summary').innerHTML = `已调用历史报告“<b>${escapeHtml(reportName)}</b>”，共 <b>${results.length}</b> 个推荐点位。`;
@@ -2263,14 +2214,14 @@ document.getElementById('result-candidates-toggle')?.addEventListener('click', (
 document.getElementById('result-service-toggle')?.addEventListener('click', () => {
     const index = selectedResultIndex;
     const groupIndex = selectedConsensusGroupIndex;
-    const entity = selectedResultEntity3D;
+    const marker = selectedResultMarker;
     showSelectedServiceArea = !showSelectedServiceArea;
     if (index !== null) {
         const group = groupIndex !== null ? resultConsensusGroups[groupIndex] : null;
         selectResultSite(index, {
             consensusGroup: group,
             consensusGroupIndex: groupIndex,
-            entity
+            marker
         });
     }
     updateResultLayerVisibility();
@@ -2278,28 +2229,9 @@ document.getElementById('result-service-toggle')?.addEventListener('click', () =
 
 document.getElementById('result-site-detail-close')?.addEventListener('click', clearSelectedResultSite);
 
-const resultPickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-resultPickHandler.setInputAction(movement => {
-    const resultMapTools = document.getElementById('result-map-tools');
-    if (!resultMapTools || resultMapTools.hidden) return;
-    const picked = viewer.scene.pick(movement.position);
-    const entity = picked?.id;
-    if (Number.isInteger(entity?.__resultIndex)) {
-        selectResultSite(entity.__resultIndex, { entity });
-        return;
-    }
-    if (Number.isInteger(entity?.__consensusGroupIndex)) {
-        const groupIndex = entity.__consensusGroupIndex;
-        const group = resultConsensusGroups[groupIndex];
-        selectResultSite(group.representativeIndex, {
-            consensusGroup: group,
-            consensusGroupIndex: groupIndex,
-            entity
-        });
-        return;
-    }
-    clearSelectedResultSite();
-}, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+map2d.on('click', () => {
+    if (!document.getElementById('result-map-tools')?.hidden && currentResults) clearSelectedResultSite();
+});
 
 document.getElementById('calcBtn').addEventListener('click', async () => {
     const selectedMode = document.getElementById('candidate_mode').value;
@@ -2344,7 +2276,7 @@ document.getElementById('calcBtn').addEventListener('click', async () => {
             schemeGuideState.step = 5;
             schemeGuideState.furthestStep = 5;
             saveSchemeGuideState();
-            renderResultsOn3D(res.data, '', res.candidate_preview || []);
+            renderResultsOnMap(res.data, '', res.candidate_preview || []);
 
         } else {
             alert("当前区域未能搜索到符合条件的最优点。");
@@ -2353,7 +2285,7 @@ document.getElementById('calcBtn').addEventListener('click', async () => {
         console.error('选址推演失败', err);
         alert(responseReceived ? `计算结果处理失败：${err.message}` : "服务器通信失败，请检查 Python 后端是否启动！");
     } finally {
-        btn.innerText = "🚀 启动三维推演计算"; btn.disabled = false;
+        btn.innerText = "运行选址评估"; btn.disabled = false;
     }
 });
 
@@ -2375,7 +2307,7 @@ function renderTable(data) {
         `;
         tbody.appendChild(tr);
     });
-    document.getElementById('result-summary').innerHTML = `🎉 规划完成！共输出 <b>${data.length}</b> 个推荐点位，已在三维底座中用彩色高亮标出。`;
+    document.getElementById('result-summary').innerHTML = `评估完成。地图已标出 <b>${data.length}</b> 个推荐点位。`;
 }
 
 document.getElementById('result-tbody').addEventListener('click', event => {
@@ -2401,8 +2333,7 @@ document.getElementById('btnReselect').addEventListener('click', () => {
     document.getElementById('result-tbody').innerHTML = '';
     document.getElementById('result-summary').innerHTML = '已重置，请重新推演。';
     
-    document.getElementById('cesiumContainer').style.display = 'none';
-    document.getElementById('map2d').style.display = 'block';
+    setMapView('2d');
     setTimeout(() => map2d.invalidateSize(), 200);
     
     closeModal('modal-result');

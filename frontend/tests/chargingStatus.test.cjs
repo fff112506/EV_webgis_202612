@@ -27,6 +27,7 @@ test('the main website opens supply-demand analysis in its existing frame', () =
         document: { getElementById, querySelectorAll: () => [] },
     });
     vm.runInContext(code.slice(code.indexOf('function openChargingModule('), start), context);
+    vm.runInContext(code.slice(code.indexOf('function setMapView('), code.indexOf('function showHome(')), context);
     context.openChargingModule('supply-demand');
     const mounted = new URL(getElementById('charging-module-frame').src);
     assert.equal(mounted.pathname, '/analysis/');
@@ -34,6 +35,10 @@ test('the main website opens supply-demand analysis in its existing frame', () =
     assert.equal(mounted.searchParams.get('view'), 'supply-demand');
     assert.ok(getElementById('charging-module').classList.has('is-active'));
     assert.equal(getElementById('supply-demand-menu')['aria-current'], 'page');
+    assert.equal(getElementById('home-overview').hidden, true);
+    context.setMapView('home');
+    assert.equal(getElementById('home-overview').hidden, false);
+    assert.equal(getElementById('home-map').hidden, false);
 });
 
 function setup(fetch) {

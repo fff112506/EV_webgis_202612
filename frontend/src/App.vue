@@ -1,5 +1,5 @@
 <template>
-  <div class="analysis-shell">
+  <div class="analysis-shell" :class="{'analysis-supply-shell': !embedded && activeView === 'supply-demand'}">
     <nav v-if="!embedded" class="analysis-tabs">
       <button type="button" :class="{ active: activeView === 'supply-demand' }" @click="activeView = 'supply-demand'">综合供需分析</button>
       <button
@@ -18,7 +18,7 @@
       </button>
     </nav>
 
-    <SupplyDemandView v-if="activeView === 'supply-demand'" />
+    <SupplyDemandView v-if="activeView === 'supply-demand'" :embedded="embedded" />
     <SchemeComparisonView v-else-if="activeView === 'scheme-comparison'" />
     <CoverageView v-else-if="activeView === 'coverage'" />
     <DemandHotspotView v-else />

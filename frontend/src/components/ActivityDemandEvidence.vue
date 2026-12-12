@@ -22,5 +22,5 @@ const n = value => value == null ? '—' : Number(value).toLocaleString('zh-CN',
   </section>
 </template>
 <style scoped>
-.activity-evidence{padding:16px 0;border-bottom:1px solid #e5ebe6}.activity-evidence h2{font-size:12px}.activity-evidence p{font-size:11px;line-height:1.7;color:#718368}.activity-evidence dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:11px}.activity-evidence dd{margin:0;text-align:right}
+.activity-evidence{padding:16px 0;border-bottom:1px solid var(--workspace-line)}.activity-evidence h2{font-size:12px}.activity-evidence p{font-size:11px;line-height:1.7;color:var(--workspace-text-soft)}.activity-evidence dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:11px}.activity-evidence dd{margin:0;text-align:right}
 </style>

@@ -12,6 +12,7 @@
     "@supermapgis/iclient-ol": "^12.1.0-r",
     "axios": "^1.18.1",
     "ol": "^10.9.0",
+    "three": "^0.187.0",
     "vue": "^3.5.39"
   },
   "devDependencies": {

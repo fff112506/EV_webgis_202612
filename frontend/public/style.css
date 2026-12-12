@@ -49,7 +49,7 @@ body { overflow: hidden; background: #000; }
 /* ==========================================
    地图容器样式
    ========================================== */
-#cesiumContainer, #map2d {
+#home-map, #map2d {
     position: absolute;
     top: 60px;
     left: 0;
@@ -57,7 +57,121 @@ body { overflow: hidden; background: #000; }
     height: calc(100vh - 60px);
 }
 #map2d { display: none; z-index: 10; }
-.cesium-viewer-bottom { display: none !important; }
+#home-map { overflow: hidden; background: var(--workspace-bg); color: var(--workspace-text); }
+#home-map-view { position: absolute; inset: 0; cursor: grab; touch-action: none; transform-origin: 50% 52%; }
+#home-map-view:active { cursor: grabbing; }
+#home-map-view:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: -3px; }
+#home-map-view canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#home-map-view canvas[hidden] { display: none; }
+#home-map-road-trails { z-index: 1; pointer-events: none; }
+#home-map-view::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 52%, transparent 37%, rgb(7 16 24 / 22%) 65%, rgb(7 16 24 / 85%) 100%);
+}
+#home-map-districts, #home-map-station-markers { position: absolute; inset: 0; pointer-events: none; }
+#home-map-districts { z-index: 2; }
+.home-map-district-label {
+    position: absolute; transform: translate(-50%, -50%); white-space: nowrap;
+    color: #bed7e5; font-size: 12px; letter-spacing: .08em;
+    text-shadow: 0 1px 3px #071018, 0 0 8px #071018;
+}
+#home-map-station-markers { z-index: 3; }
+.home-map-station-marker {
+    position: absolute; width: 22px; height: 24px;
+    transform: translate(-50%, -50%); border: 0; border-radius: 6px;
+    background: transparent; cursor: pointer; pointer-events: auto;
+}
+.home-map-station-marker:hover, .home-map-station-marker:focus-visible {
+    outline: 2px solid var(--workspace-accent); outline-offset: 2px; z-index: 1;
+}
+#home-map-status {
+    position: absolute;
+    top: 50%; left: 50%; transform: translate(-50%, -50%);
+    max-width: 280px; text-align: center; font-size: 13px; color: var(--workspace-text-soft);
+    pointer-events: none;
+}
+#home-map-controls {
+    position: absolute;
+    z-index: 4;
+    right: clamp(12px, 2vw, 28px);
+    top: 24px;
+    width: min(220px, 36%);
+    max-height: calc(100% - 106px);
+    overflow: auto;
+    padding: 14px;
+    border: 1px solid var(--workspace-line-strong);
+    border-radius: 10px;
+    background: var(--workspace-bg-raised);
+    box-shadow: var(--workspace-shadow);
+    color: var(--workspace-text-soft);
+    font-size: 12px;
+}
+#home-map-controls h2 { margin-bottom: 6px; font-size: 16px; color: var(--workspace-text); }
+#home-map-controls p { margin-bottom: 12px; line-height: 1.5; }
+#home-map-controls label { display: flex; align-items: center; gap: 7px; margin: 9px 0; cursor: pointer; }
+#home-map-controls input { accent-color: var(--workspace-accent); }
+#home-map-station-name {
+    padding: 7px 8px; border-left: 2px solid var(--workspace-accent); overflow-wrap: anywhere;
+    max-height: 130px; overflow: auto; line-height: 1.55; font-size: 12px; margin-bottom: 8px;
+    background: var(--workspace-accent-soft); color: var(--workspace-text);
+}
+#home-map-station-name ul { margin: 5px 0 0; padding-inline-start: 16px; }
+#home-map-reset {
+    margin-top: 4px; padding: 6px 9px; border: 1px solid var(--workspace-line-strong); border-radius: 5px;
+    color: var(--workspace-accent); background: var(--workspace-surface-raised); cursor: pointer;
+}
+.home-map-district-table {
+    margin-top: 8px; font-size: 12px;
+}
+.home-map-district-table table { width: 100%; border-collapse: collapse; }
+.home-map-district-table thead { position: sticky; top: 0; background: var(--workspace-bg-raised); color: var(--workspace-text-soft); }
+.home-map-district-table th, .home-map-district-table td { padding: 5px 4px; border-bottom: 1px solid var(--workspace-line); }
+.home-map-district-table th:first-child { text-align: left; }
+.home-map-district-table :is(th, td):not(:first-child) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.home-map-district-table button {
+    display: flex; align-items: baseline; gap: 6px; padding: 1px 0; border: 0; background: none; text-align: left;
+    color: var(--workspace-text); font: inherit; cursor: pointer;
+}
+.home-map-district-table i { flex: 0 0 7px; height: 7px; border-radius: 2px; align-self: center; }
+.home-map-district-table :is(button:hover, button:focus-visible, tr:has(button[aria-pressed='true']) button) {
+    color: var(--workspace-accent);
+}
+.home-map-district-table tr:has(button[aria-pressed='true']) { background: var(--workspace-accent-soft); }
+.home-map-stats-note { margin: 8px 0 0; }
+@media (max-width: 760px) {
+    #home-map-controls { top: 12px; right: 12px; width: min(200px, 39%); }
+}
+
+.home-overview {
+    position: absolute;
+    top: 84px;
+    left: clamp(12px, 2vw, 28px);
+    z-index: 12;
+    width: min(300px, 45%);
+    max-height: calc(100vh - 96px);
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #386473 var(--workspace-bg-raised);
+    border: 1px solid var(--workspace-line-strong);
+    border-radius: 10px;
+    padding: 15px;
+    background: var(--workspace-bg-raised);
+    color: var(--workspace-text);
+    box-shadow: var(--workspace-shadow);
+}
+.home-overview h2 { font-size: 16px; margin-bottom: 5px; }
+.home-overview p { color: var(--workspace-text-soft); font-size: 11px; }
+.home-station-donut {
+    display: grid; place-items: center; border-radius: 50%;
+    width: min(132px, 95%); aspect-ratio: 1; margin: 15px auto;
+    background: var(--home-donut-fill, var(--workspace-surface-raised));
+}
+.home-station-donut > div {
+    width: 78%; aspect-ratio: 1; border-radius: 50%; display: grid; place-content: center;
+    text-align: center; gap: 2px; background: var(--workspace-bg-raised);
+}
+.home-station-donut strong { color: var(--workspace-text); font-size: clamp(15px, 2vw, 24px); font-variant-numeric: tabular-nums; }
+.home-station-donut span { color: var(--workspace-text-soft); font-size: 10px; }
 
 .charging-module {
     position: absolute;
@@ -1086,26 +1200,6 @@ body { overflow: hidden; background: #000; }
    Unified dark workspace theme
    The top navigation deliberately keeps its existing visual language.
    ========================================== */
-:root {
-    --workspace-bg: #071018;
-    --workspace-bg-raised: #0a1520;
-    --workspace-surface: #0d1924;
-    --workspace-surface-raised: #11202d;
-    --workspace-surface-soft: #142533;
-    --workspace-line: rgba(133, 186, 211, .15);
-    --workspace-line-strong: rgba(70, 199, 214, .34);
-    --workspace-text: #e7f0f5;
-    --workspace-text-soft: #98acba;
-    --workspace-text-muted: #6f8595;
-    --workspace-accent: #2bc2d2;
-    --workspace-accent-soft: rgba(43, 194, 210, .11);
-    --workspace-green: #45b99e;
-    --workspace-orange: #e7a04b;
-    --workspace-red: #dd756c;
-    --workspace-shadow: 0 12px 32px rgba(0, 0, 0, .2);
-}
-
-#cesiumContainer,
 #map2d {
     background: #dfe5e8;
 }

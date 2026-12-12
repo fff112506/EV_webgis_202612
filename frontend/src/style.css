@@ -274,20 +274,6 @@ code {
 
 /* Unified dark theme for embedded SuperMap analysis workspaces. */
 :root {
-  --workspace-bg: #071018;
-  --workspace-bg-raised: #0a1520;
-  --workspace-surface: #0d1924;
-  --workspace-surface-raised: #11202d;
-  --workspace-line: rgba(133, 186, 211, 0.15);
-  --workspace-line-strong: rgba(70, 199, 214, 0.34);
-  --workspace-text: #e7f0f5;
-  --workspace-text-soft: #98acba;
-  --workspace-text-muted: #6f8595;
-  --workspace-accent: #2bc2d2;
-  --workspace-accent-soft: rgba(43, 194, 210, 0.11);
-  --workspace-green: #45b99e;
-  --workspace-orange: #e7a04b;
-  --workspace-red: #dd756c;
   color: var(--workspace-text);
   background: var(--workspace-bg);
 }
@@ -323,6 +309,29 @@ code {
 .analysis-tabs button.active {
   background: #167d89;
   color: #f4fdff;
+}
+
+.analysis-supply-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.analysis-supply-shell > .analysis-tabs {
+  position: static;
+  align-self: center;
+  flex-shrink: 0;
+  margin: 5px 0;
+  transform: none;
+}
+
+.analysis-supply-shell > .sd-workspace {
+  height: auto;
+  flex: 1;
+}
+
+@media (max-width: 850px) {
+  .analysis-supply-shell { height: auto; }
 }
 
 .map-page {

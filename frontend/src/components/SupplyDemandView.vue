@@ -11,6 +11,8 @@ import request from '../api/request'
 import Icon from './SupplyIcon.vue'
 import ActivityDemandEvidence from './ActivityDemandEvidence.vue'
 
+defineProps({ embedded: Boolean })
+
 const analysisDefaults = {
   district_id: null,
   grid_size: 500,
@@ -34,8 +36,9 @@ const analysisStageLabel = computed(() => ({
   loading: '正在加载新地图',
 })[analysisStage.value] ?? '正在后台计算')
 const result=shallowRef(null), selected=ref(null), tab=ref('insights'), settings=ref(false)
+const sidebarOpen = ref(true)
 const selectedStation = ref(null)
-const metric=ref('status'), showGrid=ref(true), showStations=ref(true), showContext=ref(true), showWater=ref(true), opacity=ref(.68)
+const metric=ref('status'), showGrid=ref(true), showStations=ref(false), showContext=ref(true), showWater=ref(true), opacity=ref(.68)
 const form = ref({...analysisDefaults})
 const loadedSettings = ref(null)
 const activityRadiusKm = computed({
@@ -52,7 +55,7 @@ const metrics = computed(() => [
   ...(result.value?.network ? [{ key: 'station_load', label: '站点负荷' }] : []),
   { key: 'demand', label: '综合充电需求' },
 ])
-const tabs=[{key:'insights',label:'分析洞察'},{key:'evidence',label:'数据依据'},{key:'layers',label:'图层'}]
+const tabs=[{key:'insights',label:'分析洞察'},{key:'overview',label:'统计概览'},{key:'evidence',label:'数据依据'},{key:'layers',label:'图层'}]
 const source=new VectorSource(),contextSource=new VectorSource(),stationSource=new VectorSource(),selectionSource=new VectorSource(),waterSource=new VectorSource()
 const residentialSource=new VectorSource()
 const residentialLayer=new VectorLayer({source:residentialSource,visible:false,style:f=>f.get('kind')==='community'?new Style({image:new Circle({radius:4,fill:new Fill({color:'#7856a4'}),stroke:new Stroke({color:'#fff',width:1})})}):new Style({fill:new Fill({color:'#be9cda22'}),stroke:new Stroke({color:'#9977b5',width:1})})})
@@ -254,6 +257,7 @@ const focusedStationStyle = new Style({
 })
 const stationLayer = new VectorLayer({
   source: stationSource,
+  visible: showStations.value,
   style: feature => {
     if (metric.value !== 'station_load') {
       return selectedStation.value?.id === feature.get('id') ? focusedStationStyle : stationLocationStyle
@@ -275,24 +279,33 @@ const stationLayer = new VectorLayer({
   },
 })
 const selectionLayer=new VectorLayer({source:selectionSource,style:new Style({stroke:new Stroke({color:'#123e35',width:2.5}),fill:new Fill({color:'#ffffff11'})})})
-function choose(f){selected.value=f.getProperties();selectionSource.clear();selectionSource.addFeature(f.clone());tab.value='insights'}
+function openSidebar(key) {
+  tab.value = key
+  sidebarOpen.value = true
+  settings.value = false
+}
+
+function choose(f) {
+  selected.value = f.getProperties()
+  selectionSource.clear()
+  selectionSource.addFeature(f.clone())
+  openSidebar('insights')
+}
 function selectMetric(key) {
+  if (metric.value === key) return
   metric.value = key
   selected.value = null
   selectedStation.value = null
   selectionSource.clear()
-  if (key === 'station_load') {
-    showStations.value = true
-    stationLayer.setVisible(true)
-    tab.value = 'insights'
-  }
+  showStations.value = key === 'station_load'
+  stationLayer.setVisible(showStations.value)
   layer.changed()
   stationLayer.changed()
 }
 
 function selectStation(station) {
   selectedStation.value = station
-  tab.value = 'insights'
+  if (station) openSidebar('insights')
   stationLayer.changed()
 }
 
@@ -324,7 +337,7 @@ async function loadContext(id, boundaryOnly = false) {
     if (version === contextVersion) error.value = '道路与边界加载失败，可继续查看供需分析。'
   }
 }
-function display(data){result.value=data;metric.value='status';selected.value=null;selectedStation.value=null;selectedCommunity.value=null;residentialSource.clear();if(data.residential_geojson)residentialSource.addFeatures(format.readFeatures(data.residential_geojson,{featureProjection:'EPSG:4326'}));selectionSource.clear();loadSettings(data);source.clear();source.addFeatures(format.readFeatures(data.geojson,{featureProjection:'EPSG:4326'}));waterSource.clear();if(data.water_geojson)waterSource.addFeatures(format.readFeatures(data.water_geojson,{featureProjection:'EPSG:4326'}));stationSource.clear();if(data.stations)stationSource.addFeatures(format.readFeatures(data.stations,{featureProjection:'EPSG:4326'}));nextTick(()=>{if(!disposed&&source.getFeatures().length){map.updateSize();map.getView().fit(source.getExtent(),{padding:[45,65,45,65],maxZoom:14})}});layer.changed();stationLayer.changed();showContext.value=data.district.id!==0;contextLayer.setVisible(showContext.value);loadContext(data.district.id,!showContext.value);const url=new URL(location.href);url.searchParams.delete('job');url.searchParams.set('task',data.task_id);history.replaceState(null,'',url)}
+function display(data){result.value=data;metric.value='status';showStations.value=false;stationLayer.setVisible(false);selected.value=null;selectedStation.value=null;selectedCommunity.value=null;residentialSource.clear();if(data.residential_geojson)residentialSource.addFeatures(format.readFeatures(data.residential_geojson,{featureProjection:'EPSG:4326'}));selectionSource.clear();loadSettings(data);source.clear();source.addFeatures(format.readFeatures(data.geojson,{featureProjection:'EPSG:4326'}));waterSource.clear();if(data.water_geojson)waterSource.addFeatures(format.readFeatures(data.water_geojson,{featureProjection:'EPSG:4326'}));stationSource.clear();if(data.stations)stationSource.addFeatures(format.readFeatures(data.stations,{featureProjection:'EPSG:4326'}));nextTick(()=>{if(!disposed&&source.getFeatures().length){map.updateSize();map.getView().fit(source.getExtent(),{padding:[24,34,30,34],maxZoom:14})}});layer.changed();stationLayer.changed();showContext.value=data.district.id!==0;contextLayer.setVisible(showContext.value);loadContext(data.district.id,!showContext.value);const url=new URL(location.href);url.searchParams.delete('job');url.searchParams.set('task',data.task_id);history.replaceState(null,'',url)}
 let disposed = false
 
 function changeRegion() {
@@ -431,7 +444,7 @@ function download() {
   a.href = new URL(`/api/v1/supply-demand/tasks/${result.value.task_id}/download`, request.defaults.baseURL || location.origin).href
   a.click()
 }
-function resetView(){const extent=source.getFeatures().length?source.getExtent():contextSource.getExtent();if(extent.every(Number.isFinite))map.getView().fit(extent,{padding:[45,65,45,65],duration:350})}
+function resetView(){const extent=source.getFeatures().length?source.getExtent():contextSource.getExtent();if(extent.every(Number.isFinite))map.getView().fit(extent,{padding:[24,34,30,34],duration:350})}
 onMounted(async()=>{
   map=new Map({target:container.value,layers:[contextLayer,layer,waterLayer,boundaryLayer,residentialLayer,stationLayer,selectionLayer],view:new View({projection:'EPSG:4326',center:[114.3,30.6],zoom:11})})
   map.on('singleclick', e => {
@@ -481,56 +494,35 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
 
 <template>
 <div class="sd-workspace">
-  <nav class="sd-rail" aria-label="分析导航"><a class="sd-brand" href="/" title="返回平台"><Icon name="layers" :size="28"/></a><button :class="{active:tab==='insights'&&!settings}" @click="tab='insights';settings=false"><Icon name="grid"/><span>总览</span></button><button :class="{active:tab==='layers'}" @click="tab='layers'"><Icon name="layers"/><span>图层</span></button><button :class="{active:settings}" @click="settings=!settings"><Icon name="sliders"/><span>参数</span></button><button :class="{active:tab==='evidence'}" @click="tab='evidence'"><Icon name="info"/><span>数据</span></button><button :disabled="!result" @click="download"><Icon name="download"/><span>导出</span></button><div class="sd-rail-bottom"><b>WH</b><small>武汉</small></div></nav>
+  <nav class="sd-rail" aria-label="分析导航">
+    <a class="sd-brand" href="/" title="返回平台" aria-label="返回平台"><Icon name="layers" :size="23"/></a>
+    <button :class="{active:sidebarOpen&&tab==='insights'&&!settings}" @click="openSidebar('insights')"><Icon name="grid"/><span>洞察</span></button>
+    <button :class="{active:sidebarOpen&&tab==='overview'&&!settings}" @click="openSidebar('overview')"><Icon name="chart"/><span>统计</span></button>
+    <button :class="{active:sidebarOpen&&tab==='layers'&&!settings}" @click="openSidebar('layers')"><Icon name="layers"/><span>图层</span></button>
+    <button :class="{active:settings}" @click="settings=!settings"><Icon name="sliders"/><span>参数</span></button>
+    <button :class="{active:sidebarOpen&&tab==='evidence'&&!settings}" @click="openSidebar('evidence')"><Icon name="info"/><span>数据</span></button>
+    <button :disabled="!result" @click="download"><Icon name="download"/><span>导出</span></button>
+  </nav>
   <div class="sd-body">
-    <header class="sd-header"><div class="sd-heading"><small>WUHAN · CHARGING EQUITY</small><h1>城市充电供需洞察 <span>研究估算</span></h1><p>识别服务缺口，让设施布局更有依据。</p></div><div class="sd-actions"><label class="sd-region"><Icon name="pin" :size="17"/><select v-model="form.district_id" aria-label="分析范围" :disabled="busy" @change="selectRegion"><option v-for="r in regions" :key="r.id" :value="r.id">{{r.name}}</option></select></label><button class="sd-secondary" @click="settings=!settings"><Icon name="sliders" :size="16"/>分析设置</button><button class="sd-primary" :disabled="busy||form.district_id==null" @click="analyze"><span :class="{'sd-spin':busy}"><Icon :name="busy?'target':'bolt'" :size="17"/></span>{{busy?'正在计算':'运行分析'}}</button></div></header>
+    <header class="sd-header">
+      <h1 v-if="!embedded">城市充电供需分析</h1>
+      <nav v-if="result" class="sd-map-views" aria-label="地图视图">
+        <button v-for="m in metrics"
+          :key="m.key" type="button" :aria-pressed="metric===m.key" @click="selectMetric(m.key)">{{m.label}}</button>
+      </nav>
+      <div class="sd-actions">
+        <label class="sd-region"><Icon name="pin" :size="17"/><select v-model="form.district_id" aria-label="分析范围" :disabled="busy" @change="selectRegion"><option v-for="r in regions" :key="r.id" :value="r.id">{{r.name}}</option></select></label>
+        <button class="sd-secondary sd-settings-toggle" @click="settings=!settings"><Icon name="sliders" :size="16"/>分析设置</button>
+        <button class="sd-primary" :disabled="busy||form.district_id==null" @click="analyze"><span :class="{'sd-spin':busy}"><Icon :name="busy?'target':'bolt'" :size="17"/></span>{{busy?'正在计算':'运行分析'}}</button>
+        <button class="sd-secondary" type="button" aria-controls="sd-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen">{{sidebarOpen?'收起侧栏':'展开侧栏'}}</button>
+      </div>
+    </header>
     <div v-if="error" class="sd-alert" role="alert"><Icon name="info" :size="17"/>{{error}}<button @click="error=''">×</button></div><div v-if="result&&!result.water_mask" class="sd-dirty">旧结果尚未扣除水域，请点击“运行分析”重新计算。</div><div v-if="result&&!result.classification" class="sd-dirty">这是旧版需求圈结果，尚未区分需求高低，请重新运行分析。</div><div v-if="result&&result.district.id!==0&&!result.residential_context" class="sd-dirty">旧任务未含住宅统计及分担情景，请重新运行分析。</div><div v-if="result&&!result.activity_model" class="sd-dirty">这是历史居民需求结果，未含到访需求。选择“居民＋POI活动分配”并重新运行可生成新版结果。</div><div v-if="isDirty" class="sd-dirty">参数已修改，当前仍显示上次结果。请运行分析以更新。</div>
-    <section v-if="result?.network && metric!=='station_load'" class="sd-kpis sd-gap-kpis" aria-label="供需结果概览">
-      <article class="sd-kpi sd-gap-card">
-        <div class="sd-ring sd-gap-ring" :style="{'--progress':(serviceGap.areaPercent??0)+'%'}">
-          <strong>{{number(serviceGap.areaPercent,1)}}<small v-if="serviceGap.areaPercent!=null">%</small></strong>
-        </div>
-        <div class="sd-gap-copy">
-          <span>充电服务缺口面积占比</span>
-          <small>{{number(serviceGap.gapArea/1e6,2)}} / {{number(serviceGap.assessedArea/1e6,2)}} km² 可评价面积</small>
-        </div>
-      </article>
-      <article class="sd-kpi sd-gap-card">
-        <div class="sd-ring sd-gap-ring" :style="{'--progress':(serviceGap.demandPercent??0)+'%'}">
-          <strong>{{number(serviceGap.demandPercent,1)}}<small v-if="serviceGap.demandPercent!=null">%</small></strong>
-        </div>
-        <div class="sd-gap-copy">
-          <span>未满足需求占比</span>
-          <small>{{number(serviceGap.unmetDemand,1)}} / {{number(serviceGap.assessedDemand,1)}} 次/天可评价需求</small>
-        </div>
-      </article>
-      <article class="sd-kpi">
-        <span>路网接入待核查</span>
-        <strong>{{number(serviceGap.uncheckedGrids)}}<em>格</em></strong>
-        <small>已估需求 {{number(serviceGap.uncheckedDemand,1)}} 次/天，单独统计</small>
-      </article>
-    </section>
-    <section v-else class="sd-kpis" aria-label="分析概览">
-      <article v-if="metric==='station_load'" class="sd-kpi">
-        <span>情景容量占用率至少 90%</span>
-        <strong>{{number(stationLoads.highCount)}}<em> / {{number(stationLoads.connectedCount)}} 站</em></strong>
-        <small>占已接入路网的候选站，含区外</small>
-      </article><article v-else class="sd-kpi sd-score"><div class="sd-ring" :style="{'--progress':`${priorityPercent||0}%`}"><strong>{{number(priorityPercent)}}<small>%</small></strong></div><div><span>重点缺口面积占比</span><b>{{priorityPercent==null?'等待分析':priorityPercent>30?'关注服务缺口':'持续优化布局'}}</b><small>{{result?.water_mask?'水域不参与供需评价':'基于当前参数的估算'}}</small></div></article><article class="sd-kpi"><span>区域人口 <Icon name="people"/></span><strong>{{compact(stats.population_in_grids)}}</strong><small>{{populationMode==='raster'?'WorldPop · 网格内人口估计':'建筑模式无区域人口汇总'}}</small></article><article class="sd-kpi"><span>筛选站点 <Icon name="bolt"/></span><strong>{{number(stats.selected_station_count)}}<em>站</em></strong><small>{{result?.district.id===0?'武汉全域候选站':'含区界外 '+(result?.network?.competition_buffer_m||1000)/1000+' 公里'}}</small></article><article v-if="metric==='station_load'" class="sd-kpi"><span>站点合计分配量</span><strong>{{number(stationLoads.total,1)}}</strong><small>次/天 · {{result?.district.id===0?'武汉全域需求':'含区外需求'}}</small></article><article v-else class="sd-kpi"><span>优先关注网格 <Icon name="target"/></span><strong>{{result?number(priorityCount):'—'}}<em>个</em></strong><small>高需求且供给不足</small></article><article class="sd-kpi"><span>优先区域人口 <Icon name="people"/></span><strong>{{compact(stats.priority_population)}}</strong><small>高需求缺口网格内人口</small></article></section>
-    <dl v-if="result?.network && metric!=='station_load'" class="sd-overview-strip" aria-label="供需概览补充指标">
-      <div><dt>可评价网格</dt><dd>{{number(serviceGap.assessedGrids)}} 格</dd></div>
-      <div><dt>覆盖盲区</dt><dd>{{number(serviceGap.blindGrids)}} 格</dd></div>
-      <div><dt>容量缺口</dt><dd>{{number(serviceGap.capacityGapGrids)}} 格</dd></div>
-      <div><dt>{{result.district.id===0?'候选充电站':'候选站（含区外缓冲区）'}}</dt><dd>{{number(stats.selected_station_count)}} 站</dd></div>
-    </dl>
     <div v-if="busy && result" class="sd-dirty" role="status">
       {{analysisStageLabel}}，当前可继续查看上次结果。
     </div>
-    <nav v-if="result" class="sd-map-views" aria-label="地图视图">
-      <button v-for="m in metrics"
-        :key="m.key" type="button" :aria-pressed="metric===m.key" @click="selectMetric(m.key)">{{m.label}}</button>
-    </nav>
-    <div class="sd-content">
-      <section class="sd-map-panel" aria-label="供需分析地图"><div ref="container" class="sd-map"></div><div class="sd-map-title"><i class="sd-live"></i>{{regionName}}<span></span>{{result?.parameters.grid_size||form.grid_size}}m 规则网格</div><div class="sd-legend"><h3>{{metric==='status'?'供需分级':metric==='station_load'?'站点负荷':'综合充电需求 · 次/天'}}</h3><template v-if="metric==='status'"><template v-if="result?.network">
+    <div class="sd-content" :class="{'sd-map-only':!sidebarOpen}">
+      <section class="sd-map-panel" aria-label="供需分析地图"><div ref="container" class="sd-map"></div><div class="sd-map-title"><i class="sd-live"></i>{{regionName}}<span></span>{{result?.parameters.grid_size||form.grid_size}}m 规则网格</div><details class="sd-legend" open><summary>{{metric==='status'?'供需分级':metric==='station_load'?'站点负荷':'综合充电需求 · 次/天'}}</summary><template v-if="metric==='status'"><template v-if="result?.network">
           <div v-for="level in balanceLegend" :key="level.label"><i :style="{background:level.color}"></i>{{level.label}}<span>{{level.count}} 格</span></div>
           <div><i :style="roadHatch.swatch"></i>路网接入不足</div>
           <div class="sd-note">容量缺口颜色随满足率由橙到黄</div>
@@ -539,7 +531,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
           <div class="sd-note">颜色表示情景容量占用率</div>
           <div v-for="(level, key) in stationLoadLevels" :key="key"><i class="sd-load-dot" :class="{hollow:key==='zero'||key==='unavailable'}" :style="{color:level.color}"></i>{{level.label}}<span>{{number(stationLoads.byLevel[key] || 0)}} 站</span></div>
           <div class="sd-note">点越大，分配次数越多</div>
-        </template><template v-else><div class="sd-gradient"></div><div>0<span>{{number(maxValue,1)}}</span></div><div><i style="background:#ccd1ce"></i>数据不足</div></template></div><button class="sd-fit" title="定位分析范围" @click="resetView"><Icon name="target"/></button><div class="sd-map-footer"><span>WGS84 · EPSG:4326</span></div>
+        </template><template v-else><div class="sd-gradient"></div><div>0<span>{{number(maxValue,1)}}</span></div><div><i style="background:#ccd1ce"></i>数据不足</div></template></details><button class="sd-fit" title="定位分析范围" @click="resetView"><Icon name="target"/></button><div class="sd-map-footer"><span>WGS84 · EPSG:4326</span></div>
         <div v-if="busy && !result" class="sd-loading" role="status">
           <span class="sd-spin"><Icon name="target" :size="26"/></span>
           <strong>{{analysisStageLabel}}</strong>
@@ -589,8 +581,47 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
           </form>
         </div>
       </section>
-      <aside class="sd-sidebar"><div class="sd-tabs"><button v-for="t in tabs" :key="t.key" :class="{active:tab===t.key}" @click="tab=t.key">{{t.label}}</button></div><div class="sd-sidebar-scroll">
-        <template v-if="tab==='insights'">
+      <aside v-show="sidebarOpen" id="sd-sidebar" class="sd-sidebar"><div class="sd-tabs"><button v-for="t in tabs" :key="t.key" :class="{active:tab===t.key}" @click="tab=t.key">{{t.label}}</button></div><div class="sd-sidebar-scroll">
+        <template v-if="tab==='overview'">
+          <section v-if="result?.network && metric!=='station_load'" class="sd-kpis sd-gap-kpis" aria-label="供需结果概览">
+            <article class="sd-kpi sd-gap-card">
+              <div class="sd-ring sd-gap-ring" :style="{'--progress':(serviceGap.areaPercent??0)+'%'}">
+                <strong>{{number(serviceGap.areaPercent,1)}}<small v-if="serviceGap.areaPercent!=null">%</small></strong>
+              </div>
+              <div class="sd-gap-copy">
+                <span>充电服务缺口面积占比</span>
+                <small>{{number(serviceGap.gapArea/1e6,2)}} / {{number(serviceGap.assessedArea/1e6,2)}} km² 可评价面积</small>
+              </div>
+            </article>
+            <article class="sd-kpi sd-gap-card">
+              <div class="sd-ring sd-gap-ring" :style="{'--progress':(serviceGap.demandPercent??0)+'%'}">
+                <strong>{{number(serviceGap.demandPercent,1)}}<small v-if="serviceGap.demandPercent!=null">%</small></strong>
+              </div>
+              <div class="sd-gap-copy">
+                <span>未满足需求占比</span>
+                <small>{{number(serviceGap.unmetDemand,1)}} / {{number(serviceGap.assessedDemand,1)}} 次/天可评价需求</small>
+              </div>
+            </article>
+            <article class="sd-kpi">
+              <span>路网接入待核查</span>
+              <strong>{{number(serviceGap.uncheckedGrids)}}<em>格</em></strong>
+              <small>已估需求 {{number(serviceGap.uncheckedDemand,1)}} 次/天，单独统计</small>
+            </article>
+          </section>
+          <section v-else class="sd-kpis" aria-label="分析概览">
+            <article v-if="metric==='station_load'" class="sd-kpi">
+              <span>情景容量占用率至少 90%</span>
+              <strong>{{number(stationLoads.highCount)}}<em> / {{number(stationLoads.connectedCount)}} 站</em></strong>
+              <small>占已接入路网的候选站，含区外</small>
+            </article><article v-else class="sd-kpi sd-score"><div class="sd-ring" :style="{'--progress':`${priorityPercent||0}%`}"><strong>{{number(priorityPercent)}}<small>%</small></strong></div><div><span>重点缺口面积占比</span><b>{{priorityPercent==null?'等待分析':priorityPercent>30?'关注服务缺口':'持续优化布局'}}</b><small>{{result?.water_mask?'水域不参与供需评价':'基于当前参数的估算'}}</small></div></article><article class="sd-kpi"><span>区域人口 <Icon name="people"/></span><strong>{{compact(stats.population_in_grids)}}</strong><small>{{populationMode==='raster'?'WorldPop · 网格内人口估计':'建筑模式无区域人口汇总'}}</small></article><article class="sd-kpi"><span>筛选站点 <Icon name="bolt"/></span><strong>{{number(stats.selected_station_count)}}<em>站</em></strong><small>{{result?.district.id===0?'武汉全域候选站':'含区界外 '+(result?.network?.competition_buffer_m||1000)/1000+' 公里'}}</small></article><article v-if="metric==='station_load'" class="sd-kpi"><span>站点合计分配量</span><strong>{{number(stationLoads.total,1)}}</strong><small>次/天 · {{result?.district.id===0?'武汉全域需求':'含区外需求'}}</small></article><article v-else class="sd-kpi"><span>优先关注网格 <Icon name="target"/></span><strong>{{result?number(priorityCount):'—'}}<em>个</em></strong><small>高需求且供给不足</small></article><article class="sd-kpi"><span>优先区域人口 <Icon name="people"/></span><strong>{{compact(stats.priority_population)}}</strong><small>高需求缺口网格内人口</small></article></section>
+          <dl v-if="result?.network && metric!=='station_load'" class="sd-overview-strip" aria-label="供需概览补充指标">
+            <div><dt>可评价网格</dt><dd>{{number(serviceGap.assessedGrids)}} 格</dd></div>
+            <div><dt>覆盖盲区</dt><dd>{{number(serviceGap.blindGrids)}} 格</dd></div>
+            <div><dt>容量缺口</dt><dd>{{number(serviceGap.capacityGapGrids)}} 格</dd></div>
+            <div><dt>{{result.district.id===0?'候选充电站':'候选站（含区外缓冲区）'}}</dt><dd>{{number(stats.selected_station_count)}} 站</dd></div>
+          </dl>
+        </template>
+        <template v-else-if="tab==='insights'">
           <section v-if="metric==='station_load'" class="sd-section sd-station-panel">
             <p class="sd-note">当前情景为 {{number(result?.network?.drive_time_minutes,1)}} 分钟，{{number(result?.capacity_per_station_day,1)}} 次/站/天。</p>
             <div v-if="selectedStation" class="sd-station-card">
@@ -665,41 +696,59 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
 </template>
 
 <style scoped>
-.sd-workspace{--ink:#203c35;--muted:#819089;--line:#e5ebe6;display:flex;height:100vh;min-height:650px;background:#f6f8f4;color:var(--ink);font-family:'Segoe UI','Microsoft YaHei',sans-serif;font-size:13px}.sd-workspace *{box-sizing:border-box}.sd-workspace button,.sd-workspace select,.sd-workspace input{font:inherit}.sd-workspace button{cursor:pointer}.sd-workspace button:disabled{opacity:.5;cursor:default}.sd-rail{width:72px;flex-shrink:0;background:#092e2c;color:#adc7bd;display:flex;align-items:center;flex-direction:column;padding:22px 8px 15px;gap:12px}.sd-brand{color:#edf8f0;margin-bottom:23px}.sd-rail>button{border:0;background:transparent;color:inherit;width:56px;min-height:59px;border-radius:9px;display:flex;gap:7px;flex-direction:column;align-items:center;justify-content:center;font-size:10px;letter-spacing:1px}.sd-rail>button.active,.sd-rail>button:hover{background:#1c5147;color:white}.sd-rail-bottom{margin-top:auto;display:flex;align-items:center;flex-direction:column;gap:7px}.sd-rail-bottom b{border:1px solid #638779;padding:10px;border-radius:50%;font-size:10px;font-weight:500}.sd-rail-bottom small{font-size:9px;letter-spacing:2px}.sd-body{display:flex;flex-direction:column;min-width:0;flex:1}.sd-header{height:102px;flex-shrink:0;background:#fff;display:flex;align-items:center;justify-content:space-between;gap:15px;padding:0 27px;border-bottom:1px solid var(--line)}.sd-heading>small{font-size:9px;font-weight:700;letter-spacing:2px;color:#7e9489}.sd-heading h1{font-size:23px;letter-spacing:1px;line-height:1.4;margin:5px 0;color:#1c3e34;font-weight:650}.sd-heading h1 span{font-size:9px;letter-spacing:0;vertical-align:middle;font-weight:500;margin-left:9px;border:1px solid #e4e9dd;color:#7e8c70;border-radius:4px;padding:3px 6px}.sd-heading p{color:#7d8a81;font-size:11px;margin:3px 0}.sd-actions{display:flex;gap:10px;align-items:center}.sd-region{display:flex;align-items:center;gap:7px;border:1px solid var(--line);padding:0 10px;border-radius:7px;height:37px;color:#397c67}.sd-region select{border:0;background:white;color:var(--ink);max-width:135px;outline:none}.sd-primary,.sd-secondary{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:6px;padding:10px 14px;font-size:11px;white-space:nowrap}.sd-primary{background:#1b6753;color:#fff;border:1px solid #1b6753;box-shadow:0 3px 5px #174f3910}.sd-primary:hover{background:#12513f}.sd-secondary{background:#fff;color:#4f6659;border:1px solid #dfe7e1}.sd-primary span{display:flex}.sd-kpis{display:grid;grid-template-columns:1.35fr repeat(4,1fr);gap:10px;padding:17px 22px;background:#f8faf7}.sd-kpi{background:#fff;border:1px solid #e6ebe5;border-radius:9px;box-shadow:0 2px 3px #203b2603;min-height:106px;padding:16px 19px;display:flex;flex-direction:column;justify-content:center;gap:7px;min-width:0}.sd-kpi>span{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:600;color:#496054}.sd-kpi>span svg{color:#3e8069}.sd-kpi>strong{font-size:29px;font-weight:650;letter-spacing:-1px;line-height:1}.sd-kpi em{font-size:11px;font-weight:400;font-style:normal;margin-left:5px;color:#91a195}.sd-kpi small{color:#8d9b90;font-size:10px}.sd-score{flex-direction:row;gap:14px;align-items:center;justify-content:flex-start;padding-left:15px}.sd-score>div:last-child{display:flex;flex-direction:column;gap:7px}.sd-score span{font-size:10px;white-space:nowrap}.sd-score b{font-size:12px;color:#b18145}.sd-ring{width:62px;height:62px;flex-shrink:0;border-radius:50%;padding:5px;background:conic-gradient(#e6b264 var(--progress),#72b49a 0);display:grid;place-items:center}.sd-ring strong{display:flex;align-items:baseline;justify-content:center;width:52px;height:52px;line-height:52px;background:white;border-radius:50%;font-size:23px;font-weight:600;letter-spacing:-1px}.sd-ring small{font-size:10px;margin-left:2px}.sd-content{display:grid;grid-template-columns:minmax(0,1fr) 322px;min-height:0;flex:1;border-top:1px solid var(--line)}.sd-map-panel{position:relative;min-height:420px;overflow:hidden;border-right:1px solid #e0e7e1;background:#eef1e9}.sd-map{position:absolute;inset:0;background:radial-gradient(ellipse at 40% 40%,#f1f2e9,#e3e9e2)}.sd-map-title{position:absolute;top:17px;left:18px;display:flex;align-items:center;gap:8px;padding:10px 13px;background:#fffffff2;border:1px solid #e1e8dd;border-radius:7px;box-shadow:0 2px 12px #14372208;font-size:11px;color:#365c4d;max-width:calc(100% - 80px)}.sd-live{display:inline-block;width:6px;height:6px;border-radius:50%;background:#4d9b7a;flex-shrink:0}.sd-map-title>span{height:13px;width:1px;background:#dce4db;margin:0 3px}.sd-legend{position:absolute;left:18px;top:72px;padding:14px 15px;background:#fffffff5;box-shadow:0 4px 20px #1c4a2e0b;border:1px solid #e0e7dc;border-radius:8px;width:206px;pointer-events:none}.sd-legend h3{font-size:10px;letter-spacing:1px;margin:0 0 13px;font-weight:600}.sd-legend>div{font-size:10px;margin:9px 0;color:#4c6051;display:flex;align-items:center;gap:7px}.sd-legend>div span{font-size:9px;color:#94a092;margin-left:auto}.sd-legend i{width:10px;height:10px;display:inline-block;border-radius:2px;flex-shrink:0}.sd-gradient{height:8px;border-radius:3px;background:linear-gradient(90deg,#e0efe4,#226f5a)}.sd-fit{position:absolute;right:17px;top:17px;width:35px;height:35px;border:1px solid #e0e7dc;border-radius:7px;background:white;color:#46715a;display:grid;place-items:center}.sd-map-footer{position:absolute;bottom:14px;left:18px;right:17px;display:flex;justify-content:space-between;gap:10px;align-items:center;pointer-events:none}.sd-map-footer>span{font-size:9px;color:#5a7568;background:#ffffffe8;padding:7px 9px;border-radius:5px}.sd-segments{display:flex;background:#fffffff5;border:1px solid #d9e3d7;border-radius:7px;padding:4px;box-shadow:0 2px 12px #2343310a;pointer-events:auto}.sd-segments button{border:0;background:transparent;padding:8px 14px;font-size:10px;color:#748576;border-radius:4px}.sd-segments button.active{background:#e4eee6;color:#245d46;font-weight:650}.sd-map-panel :deep(.ol-zoom){left:auto;right:17px;top:66px;background:#fff;border:1px solid #e0e7dc;border-radius:6px;padding:3px}.sd-map-panel :deep(.ol-zoom button){background:#fff;color:#346951;font-size:18px;font-weight:400;width:28px;height:28px}.sd-map-panel :deep(.ol-rotate){top:140px;right:17px}.sd-sidebar{background:#fcfdfb;display:flex;flex-direction:column;min-height:0;min-width:0}.sd-tabs{display:flex;justify-content:space-around;border-bottom:1px solid var(--line);padding:0 14px;height:48px;flex-shrink:0}.sd-tabs button{background:none;border:0;border-bottom:2px solid transparent;font-size:10px;letter-spacing:1px;padding:0 9px;color:#829085}.sd-tabs button.active{border-color:#2b7059;color:#29573f;font-weight:700}.sd-sidebar-scroll{overflow:auto;flex:1;padding:0 15px 15px;scrollbar-width:thin;scrollbar-color:#dbe3d7 transparent}.sd-section{padding:20px 0 15px;border-bottom:1px solid var(--line)}.sd-section h2,.sd-selection h2{font-size:12px;margin:0 0 8px;font-weight:650}.sd-section-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.sd-section-title>span{font-size:9px;color:#96a08f}.sd-caption{font-size:10px;color:#93a08f;line-height:1.7;margin:0 0 12px}.sd-ranking-head{display:grid;grid-template-columns:1.25fr .7fr .8fr;font-size:9px;align-items:center;padding:7px 0;color:#92a08f;border-bottom:1px solid var(--line)}.sd-ranking-head span:not(:first-child){text-align:right}.sd-rank-row{display:grid;grid-template-columns:1.25fr .7fr .8fr;align-items:center;width:100%;padding:12px 0;border:0;border-bottom:1px solid #edf0e9;background:transparent;color:#435c4c;font-size:10px;text-align:left}.sd-rank-row:hover{background:#f0f6ef}.sd-rank-row>span:first-child{display:flex;align-items:center;gap:9px}.sd-rank-row small{color:#9ca99c;font-size:9px;width:8px}.sd-rank-row b{justify-self:end;padding:4px 8px;border-radius:4px;color:#bb765a;background:#f8e6dd;font-weight:600}.sd-rank-row>span:last-child{text-align:right}.sd-text-button{border:1px solid #e1e7dc;background:white;padding:9px 10px;color:#60755f;display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:10px;border-radius:5px;font-size:10px}.sd-insight{display:flex;gap:10px;margin:15px 0}.sd-insight-icon{color:#3b866c;background:#e7f0e7;width:29px;height:29px;border-radius:50%;display:grid;place-items:center;flex-shrink:0}.sd-insight-icon svg{width:15px;height:15px}.sd-insight-icon.warm-bg{background:#f9e9d7;color:#ca9860}.sd-insight b{font-size:10px;font-weight:650}.sd-insight p{font-size:10px;color:#8a9888;line-height:1.8;margin:4px 0 0}.sd-explore{position:relative;background:linear-gradient(120deg,#e9f1e8,#f2f6ef);border:1px solid #dfe9da;border-radius:7px;padding:16px;margin-top:17px}.sd-explore>svg{position:absolute;right:15px;top:21px;color:#4c8a70}.sd-explore h3{font-size:12px;margin:0 0 8px}.sd-explore p{font-size:10px;color:#86957e;max-width:190px;line-height:1.7}.sd-explore button{display:flex;align-items:center;gap:15px;border:0;background:transparent;padding:5px 0;color:#3d7357;font-size:10px;font-weight:600}.sd-sidebar-footer{display:flex;gap:7px;align-items:center;border-top:1px solid var(--line);padding:12px 15px;font-size:9px;color:#8c9b85}.sd-sidebar-footer>span{margin-left:auto}.sd-selection{margin-top:15px;padding:14px;background:#f1f6ee;border:1px solid #dbe6d4;border-radius:7px}.sd-selection .sd-section-title{align-items:center}.sd-status{display:inline-block;padding:4px 7px;border-radius:4px;color:#4a6549;font-size:10px;margin:3px 0 5px}dl{display:grid;grid-template-columns:1fr 1fr;gap:11px 5px;font-size:10px;margin:14px 0 4px}dt{color:#90a087}dd{margin:0;text-align:right;color:#405c43}.sd-source-badge{display:inline-flex;align-items:center;gap:5px;background:#e9f2e7;border:1px solid #dce9d5;border-radius:20px;padding:5px 9px;font-size:9px;color:#4b7e4c;margin-bottom:17px}.sd-source-name{font-size:11px;font-weight:600;color:#5b7354;word-break:break-all}.sd-note{font-size:10px;line-height:1.9;color:#8b9983;margin:12px 0}.sd-evidence-item{font-size:10px;line-height:1.9;color:#83917b;padding-left:10px;border-left:2px solid #e3eadc;margin:15px 0}.sd-section code{display:block;font-size:9px;word-break:break-all;background:#f0f4ed;color:#77906e;padding:7px}.sd-toggle{display:flex;justify-content:space-between;align-items:center;padding:16px 0;border-bottom:1px solid #edf0e9;font-size:11px}.sd-toggle span{display:flex;align-items:center;gap:9px}.sd-toggle svg{color:#729168;width:17px}.sd-toggle input{accent-color:#2a7454;width:15px;height:15px}.sd-opacity{display:block;font-size:10px;color:#7e9275;padding:14px 0}.sd-opacity b{float:right;font-weight:500}.sd-opacity input{display:block;width:100%;margin-top:13px;accent-color:#497f5b}.sd-metric-option{display:flex;align-items:center;gap:9px;width:100%;border:1px solid #e3e9dc;background:white;border-radius:6px;padding:11px;margin:9px 0;color:#8c9b83;font-size:11px}.sd-metric-option.active{border-color:#c3d8bc;background:#edf4e9;color:#48703d}.sd-metric-option svg:last-child{margin-left:auto}.sd-settings{position:absolute;top:0;left:0;bottom:0;width:325px;max-width:100%;background:#fffffff9;backdrop-filter:blur(12px);z-index:5;border-right:1px solid #dce7d4;box-shadow:10px 0 35px #1f452517;overflow:auto;padding:23px}.sd-panel-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}.sd-panel-heading small{font-size:8px;letter-spacing:2px;color:#88a27a}.sd-panel-heading h2{font-size:19px;font-weight:550;margin:7px 0;color:#3c6334}.sd-icon-button{border:0;background:transparent;color:#8da080;padding:3px;display:grid;place-items:center}.sd-settings fieldset{padding:0;margin:0;border:0}.sd-settings label{display:block;font-size:10px;color:#6e8661;margin:17px 0}.sd-settings select,.sd-settings input{display:block;width:100%;border:1px solid #dce5d4;background:#fafcf8;padding:10px 8px;border-radius:5px;margin-top:8px;color:#47623c;font-size:11px;outline-color:#9db890}.sd-settings label small{font-size:8px;color:#9aa58d;display:block;margin-top:6px}.sd-field-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}.sd-full{width:100%}.sd-loading,.sd-empty{position:absolute;inset:0;background:#f6f9f0db;backdrop-filter:blur(3px);z-index:3;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:13px;color:#628455}.sd-loading small{color:#93a685;font-size:11px}.sd-loading strong,.sd-empty strong{font-weight:500;letter-spacing:2px}.sd-empty{inset:35% 10%;background:#fffffff0;border:1px solid #dfe8d7;border-radius:12px;box-shadow:0 15px 50px #3a4e150d;padding:25px;height:210px;z-index:2}.sd-empty p{font-size:11px;color:#97a48b;text-align:center}.sd-alert{display:flex;align-items:center;gap:8px;background:#fff0e7;color:#a57453;padding:9px 22px;font-size:11px}.sd-alert button{margin-left:auto;background:none;border:0;color:inherit;font-size:20px}.sd-dirty{background:#f3f2d9;color:#968f53;padding:7px 22px;font-size:10px}.sd-spin{animation:sd-rotate 1.8s linear infinite;display:inline-flex}@keyframes sd-rotate{to{transform:rotate(360deg)}}@media(min-width:1600px){.sd-content{grid-template-columns:minmax(0,1fr) 360px}.sd-kpis{gap:14px;padding:18px 25px}.sd-kpi{min-height:115px}.sd-sidebar-scroll{padding:0 21px 18px}.sd-section{padding:23px 0 18px}.sd-rank-row{padding:15px 0}}@media(max-width:1150px){.sd-header{padding:0 17px;height:94px}.sd-heading h1{font-size:19px}.sd-heading h1 span{display:none}.sd-kpis{grid-template-columns:1.35fr repeat(3,1fr);padding:12px;gap:8px}.sd-kpi:last-child{display:none}.sd-kpi{padding:13px;min-height:96px}.sd-content{grid-template-columns:minmax(0,1fr) 290px}.sd-kpi>strong{font-size:26px}.sd-actions .sd-secondary{display:none}.sd-score{gap:9px}.sd-ring{width:54px;height:54px}.sd-ring strong{width:44px;height:44px;line-height:44px;font-size:20px}.sd-map-footer{align-items:flex-start;flex-direction:column}.sd-kpi small{font-size:9px}}@media(max-width:850px){.sd-workspace{height:auto;min-height:100vh}.sd-rail{width:54px;padding:18px 3px}.sd-rail>button{width:46px}.sd-body{min-height:100vh}.sd-header{height:auto;min-height:105px;flex-wrap:wrap;padding:14px}.sd-heading h1{font-size:18px}.sd-heading p{display:none}.sd-actions{gap:6px}.sd-kpis{grid-template-columns:1fr 1fr}.sd-kpi:last-child{display:flex}.sd-kpi:nth-child(3){display:none}.sd-content{grid-template-columns:1fr}.sd-map-panel{height:65vh;min-height:500px}.sd-sidebar{min-height:500px}.sd-sidebar-scroll{overflow:visible}.sd-legend{width:182px;left:12px}.sd-map-title{left:12px;font-size:10px}.sd-actions button{font-size:10px;padding:8px 10px}.sd-region{height:33px}.sd-settings{width:300px}.sd-kpi>strong{font-size:24px}.sd-kpi small{font-size:9px}}
+.sd-workspace{--ink:var(--workspace-text);--muted:var(--workspace-text-soft);--line:var(--workspace-line);display:flex;height:100dvh;min-height:0;background:var(--workspace-bg);color:var(--ink);color-scheme:dark;font-family:'Segoe UI','Microsoft YaHei',sans-serif;font-size:13px}.sd-workspace *{box-sizing:border-box}.sd-workspace button,.sd-workspace select,.sd-workspace input{font:inherit}.sd-workspace button{cursor:pointer}.sd-workspace button:disabled{opacity:.5;cursor:default}.sd-rail{width:58px;flex-shrink:0;background:var(--workspace-bg);color:var(--workspace-text-soft);display:flex;align-items:center;flex-direction:column;padding:12px 5px;gap:6px;overflow:auto}.sd-brand{color:var(--workspace-text);margin-bottom:7px}.sd-rail>button{border:0;background:transparent;color:inherit;width:46px;min-height:48px;flex-shrink:0;border-radius:9px;display:flex;gap:7px;flex-direction:column;align-items:center;justify-content:center;font-size:10px;letter-spacing:1px}.sd-rail>button.active,.sd-rail>button:hover{background:var(--workspace-accent-soft);color:var(--workspace-accent)}.sd-body{display:flex;flex-direction:column;min-width:0;flex:1}.sd-header{min-height:54px;flex-shrink:0;background:var(--workspace-surface);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 16px;border-bottom:1px solid var(--line)}.sd-actions{display:flex;gap:10px;align-items:center}.sd-region{display:flex;align-items:center;gap:7px;border:1px solid var(--line);padding:0 10px;border-radius:7px;height:37px;color:var(--workspace-accent)}.sd-region select{border:0;background:var(--workspace-surface);color:var(--ink);max-width:135px}.sd-primary,.sd-secondary{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:6px;padding:10px 14px;font-size:11px;white-space:nowrap}.sd-primary{background:var(--workspace-accent);color:var(--workspace-bg);border:1px solid var(--workspace-accent);box-shadow:0 3px 5px rgb(0 0 0 / 15%)}.sd-primary:hover{background:#72dbe5}.sd-secondary{background:var(--workspace-surface);color:var(--workspace-text-soft);border:1px solid var(--workspace-line)}.sd-primary span{display:flex}.sd-kpi{background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:9px;box-shadow:0 2px 3px rgb(0 0 0 / 8%);min-height:106px;padding:16px 19px;display:flex;flex-direction:column;justify-content:center;gap:7px;min-width:0}.sd-kpi>span{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:600;color:var(--workspace-text-soft)}.sd-kpi>span svg{color:var(--workspace-accent)}.sd-kpi>strong{font-size:29px;font-weight:650;letter-spacing:-1px;line-height:1}.sd-kpi em{font-size:11px;font-weight:400;font-style:normal;margin-left:5px;color:var(--workspace-text-soft)}.sd-kpi small{color:var(--workspace-text-soft);font-size:10px}.sd-score{flex-direction:row;gap:14px;align-items:center;justify-content:flex-start;padding-left:15px}.sd-score>div:last-child{display:flex;flex-direction:column;gap:7px}.sd-score span{font-size:10px;white-space:nowrap}.sd-score b{font-size:12px;color:var(--workspace-orange)}.sd-ring{width:62px;height:62px;flex-shrink:0;border-radius:50%;padding:5px;background:conic-gradient(var(--workspace-orange) var(--progress),var(--workspace-green) 0);display:grid;place-items:center}.sd-ring strong{display:flex;align-items:baseline;justify-content:center;width:52px;height:52px;line-height:52px;background:var(--workspace-surface);border-radius:50%;font-size:23px;font-weight:600;letter-spacing:-1px}.sd-ring small{font-size:10px;margin-left:2px}.sd-content{display:grid;grid-template-columns:minmax(0,1fr) 322px;min-height:0;flex:1;border-top:1px solid var(--line)}.sd-map-panel{position:relative;min-height:0;overflow:hidden;border-right:1px solid var(--workspace-line);background:#dfe5e8}.sd-map{position:absolute;inset:0;background:radial-gradient(ellipse at 40% 40%,#eef2f3,#dfe5e8)}.sd-map-title{position:absolute;top:17px;left:18px;display:flex;align-items:center;gap:8px;padding:10px 13px;background:rgb(13 25 36 / 95%);border:1px solid var(--workspace-line);border-radius:7px;box-shadow:0 2px 12px rgb(0 0 0 / 16%);font-size:11px;color:var(--workspace-text-soft);max-width:calc(100% - 80px)}.sd-live{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--workspace-green);flex-shrink:0}.sd-map-title>span{height:13px;width:1px;background:var(--workspace-line);margin:0 3px}.sd-legend{position:absolute;left:14px;top:60px;padding:9px 10px;background:rgb(13 25 36 / 96%);box-shadow:0 4px 20px rgb(0 0 0 / 20%);border:1px solid var(--workspace-line);border-radius:8px;width:184px;max-height:calc(100% - 90px);overflow:auto}.sd-legend summary{font-size:11px;font-weight:650;cursor:pointer}.sd-legend:not([open]){width:max-content;max-width:184px}.sd-legend>div{font-size:10px;margin:6px 0;color:var(--workspace-text-soft);display:flex;align-items:center;gap:7px}.sd-legend>div span{font-size:9px;color:var(--workspace-text-soft);margin-left:auto}.sd-legend i{width:10px;height:10px;display:inline-block;border-radius:2px;flex-shrink:0}.sd-gradient{height:8px;border-radius:3px;background:linear-gradient(90deg,#e0efe4,#226f5a)}.sd-fit{position:absolute;right:17px;top:17px;width:35px;height:35px;border:1px solid var(--workspace-line);border-radius:7px;background:var(--workspace-surface);color:var(--workspace-accent);display:grid;place-items:center}.sd-map-footer{position:absolute;bottom:14px;left:18px;right:17px;display:flex;justify-content:space-between;gap:10px;align-items:center;pointer-events:none}.sd-map-footer>span{font-size:9px;color:var(--workspace-text-soft);background:rgb(13 25 36 / 91%);padding:7px 9px;border-radius:5px}.sd-segments{display:flex;background:rgb(13 25 36 / 96%);border:1px solid var(--workspace-line);border-radius:7px;padding:4px;box-shadow:0 2px 12px rgb(0 0 0 / 18%);pointer-events:auto}.sd-segments button{border:0;background:transparent;padding:8px 14px;font-size:10px;color:var(--workspace-text-soft);border-radius:4px}.sd-segments button.active{background:var(--workspace-accent-soft);color:var(--workspace-accent);font-weight:650}.sd-map-panel :deep(.ol-zoom){left:auto;right:17px;top:66px;background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:6px;padding:3px}.sd-map-panel :deep(.ol-zoom button){background:var(--workspace-surface);color:var(--workspace-accent);font-size:18px;font-weight:400;width:28px;height:28px}.sd-map-panel :deep(.ol-rotate){top:140px;right:17px}.sd-sidebar{background:var(--workspace-bg-raised);display:flex;flex-direction:column;min-height:0;min-width:0}.sd-tabs{display:flex;justify-content:space-around;border-bottom:1px solid var(--line);padding:0 14px;height:48px;flex-shrink:0}.sd-tabs button{background:none;border:0;border-bottom:2px solid transparent;font-size:10px;letter-spacing:1px;padding:0 9px;color:var(--workspace-text-soft)}.sd-tabs button.active{border-color:var(--workspace-accent);color:var(--workspace-accent);font-weight:700}.sd-sidebar-scroll{overflow:auto;flex:1;padding:0 15px 15px;scrollbar-width:thin;scrollbar-color:var(--workspace-line) transparent}.sd-section{padding:20px 0 15px;border-bottom:1px solid var(--line)}.sd-section h2,.sd-selection h2{font-size:12px;margin:0 0 8px;font-weight:650}.sd-section-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.sd-section-title>span{font-size:9px;color:var(--workspace-text-soft)}.sd-caption{font-size:10px;color:var(--workspace-text-soft);line-height:1.7;margin:0 0 12px}.sd-ranking-head{display:grid;grid-template-columns:1.25fr .7fr .8fr;font-size:9px;align-items:center;padding:7px 0;color:var(--workspace-text-soft);border-bottom:1px solid var(--line)}.sd-ranking-head span:not(:first-child){text-align:right}.sd-rank-row{display:grid;grid-template-columns:1.25fr .7fr .8fr;align-items:center;width:100%;padding:12px 0;border:0;border-bottom:1px solid var(--workspace-line);background:transparent;color:var(--workspace-text-soft);font-size:10px;text-align:left}.sd-rank-row:hover{background:var(--workspace-surface-soft)}.sd-rank-row>span:first-child{display:flex;align-items:center;gap:9px}.sd-rank-row small{color:var(--workspace-text-soft);font-size:9px;width:8px}.sd-rank-row b{justify-self:end;padding:4px 8px;border-radius:4px;color:var(--workspace-red);background:rgb(221 117 108 / 12%);font-weight:600}.sd-rank-row>span:last-child{text-align:right}.sd-text-button{border:1px solid var(--workspace-line);background:var(--workspace-surface);padding:9px 10px;color:var(--workspace-text-soft);display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:10px;border-radius:5px;font-size:10px}.sd-insight{display:flex;gap:10px;margin:15px 0}.sd-insight-icon{color:var(--workspace-accent);background:var(--workspace-accent-soft);width:29px;height:29px;border-radius:50%;display:grid;place-items:center;flex-shrink:0}.sd-insight-icon svg{width:15px;height:15px}.sd-insight-icon.warm-bg{background:rgb(231 160 75 / 12%);color:var(--workspace-orange)}.sd-insight b{font-size:10px;font-weight:650}.sd-insight p{font-size:10px;color:var(--workspace-text-soft);line-height:1.8;margin:4px 0 0}.sd-explore{position:relative;background:linear-gradient(120deg,var(--workspace-surface-soft),var(--workspace-surface-soft));border:1px solid var(--workspace-line);border-radius:7px;padding:16px;margin-top:17px}.sd-explore>svg{position:absolute;right:15px;top:21px;color:var(--workspace-accent)}.sd-explore h3{font-size:12px;margin:0 0 8px}.sd-explore p{font-size:10px;color:var(--workspace-text-soft);max-width:190px;line-height:1.7}.sd-explore button{display:flex;align-items:center;gap:15px;border:0;background:transparent;padding:5px 0;color:var(--workspace-accent);font-size:10px;font-weight:600}.sd-sidebar-footer{display:flex;gap:7px;align-items:center;border-top:1px solid var(--line);padding:12px 15px;font-size:9px;color:var(--workspace-text-soft)}.sd-sidebar-footer>span{margin-left:auto}.sd-selection{margin-top:15px;padding:14px;background:var(--workspace-surface-raised);border:1px solid var(--workspace-line);border-radius:7px}.sd-selection .sd-section-title{align-items:center}.sd-status{display:inline-block;padding:4px 7px;border-radius:4px;color:var(--workspace-text);font-size:10px;margin:3px 0 5px}dl{display:grid;grid-template-columns:1fr 1fr;gap:11px 5px;font-size:10px;margin:14px 0 4px}dt{color:var(--workspace-text-soft)}dd{margin:0;text-align:right;color:var(--workspace-text)}.sd-source-badge{display:inline-flex;align-items:center;gap:5px;background:var(--workspace-accent-soft);border:1px solid var(--workspace-line);border-radius:20px;padding:5px 9px;font-size:9px;color:var(--workspace-accent);margin-bottom:17px}.sd-source-name{font-size:11px;font-weight:600;color:var(--workspace-text-soft);word-break:break-all}.sd-note{font-size:10px;line-height:1.9;color:var(--workspace-text-soft);margin:12px 0}.sd-evidence-item{font-size:10px;line-height:1.9;color:var(--workspace-text-soft);padding-left:10px;border-left:2px solid var(--workspace-line);margin:15px 0}.sd-section code{display:block;font-size:9px;word-break:break-all;background:var(--workspace-surface-raised);color:var(--workspace-text-soft);padding:7px}.sd-toggle{display:flex;justify-content:space-between;align-items:center;padding:16px 0;border-bottom:1px solid var(--workspace-line);font-size:11px}.sd-toggle span{display:flex;align-items:center;gap:9px}.sd-toggle svg{color:var(--workspace-accent);width:17px}.sd-toggle input{accent-color:var(--workspace-accent);width:15px;height:15px}.sd-opacity{display:block;font-size:10px;color:var(--workspace-text-soft);padding:14px 0}.sd-opacity b{float:right;font-weight:500}.sd-opacity input{display:block;width:100%;margin-top:13px;accent-color:var(--workspace-accent)}.sd-metric-option{display:flex;align-items:center;gap:9px;width:100%;border:1px solid var(--workspace-line);background:var(--workspace-surface);border-radius:6px;padding:11px;margin:9px 0;color:var(--workspace-text-soft);font-size:11px}.sd-metric-option.active{border-color:var(--workspace-line-strong);background:var(--workspace-accent-soft);color:var(--workspace-accent)}.sd-metric-option svg:last-child{margin-left:auto}.sd-settings{position:absolute;top:0;left:0;bottom:0;width:325px;max-width:100%;background:rgb(13 25 36 / 98%);backdrop-filter:blur(12px);z-index:5;border-right:1px solid var(--workspace-line);box-shadow:10px 0 35px rgb(0 0 0 / 28%);overflow:auto;padding:23px}.sd-panel-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}.sd-panel-heading small{font-size:8px;letter-spacing:2px;color:var(--workspace-text-soft)}.sd-panel-heading h2{font-size:19px;font-weight:550;margin:7px 0;color:var(--workspace-text)}.sd-icon-button{border:0;background:transparent;color:var(--workspace-text-soft);padding:3px;display:grid;place-items:center}.sd-settings fieldset{padding:0;margin:0;border:0}.sd-settings label{display:block;font-size:10px;color:var(--workspace-text-soft);margin:17px 0}.sd-settings select,.sd-settings input{display:block;width:100%;border:1px solid var(--workspace-line);background:var(--workspace-surface);padding:10px 8px;border-radius:5px;margin-top:8px;color:var(--workspace-text);font-size:11px;outline-color:var(--workspace-accent)}.sd-settings label small{font-size:8px;color:var(--workspace-text-soft);display:block;margin-top:6px}.sd-field-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}.sd-full{width:100%}.sd-loading,.sd-empty{position:absolute;inset:0;background:rgb(7 16 24 / 86%);backdrop-filter:blur(3px);z-index:3;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:13px;color:var(--workspace-accent)}.sd-loading small{color:var(--workspace-text-soft);font-size:11px}.sd-loading strong,.sd-empty strong{font-weight:500;letter-spacing:2px}.sd-empty{inset:35% 10%;background:rgb(13 25 36 / 94%);border:1px solid var(--workspace-line);border-radius:12px;box-shadow:0 15px 50px rgb(0 0 0 / 22%);padding:25px;height:210px;z-index:2}.sd-empty p{font-size:11px;color:var(--workspace-text-soft);text-align:center}.sd-alert{display:flex;align-items:center;gap:8px;background:rgb(221 117 108 / 14%);color:#f3a69d;padding:9px 22px;font-size:11px}.sd-alert button{margin-left:auto;background:none;border:0;color:inherit;font-size:20px}.sd-dirty{background:rgb(231 160 75 / 14%);color:#edb878;padding:7px 22px;font-size:10px}.sd-spin{animation:sd-rotate 1.8s linear infinite;display:inline-flex}@keyframes sd-rotate{to{transform:rotate(360deg)}}@media(min-width:1600px){.sd-content{grid-template-columns:minmax(0,1fr) 360px}.sd-kpi{min-height:115px}.sd-sidebar-scroll{padding:0 21px 18px}.sd-section{padding:23px 0 18px}.sd-rank-row{padding:15px 0}}@media(max-width:1150px){.sd-kpi{padding:13px;min-height:96px}.sd-content{grid-template-columns:minmax(0,1fr) 290px}.sd-kpi>strong{font-size:26px}.sd-score{gap:9px}.sd-ring{width:54px;height:54px}.sd-ring strong{width:44px;height:44px;line-height:44px;font-size:20px}.sd-map-footer{align-items:flex-start;flex-direction:column}.sd-kpi small{font-size:9px}}@media(max-width:850px){.sd-workspace{height:auto;min-height:100vh}.sd-rail{width:54px;padding:18px 3px}.sd-rail>button{width:46px}.sd-body{min-height:100vh}.sd-header{flex-wrap:wrap;padding:8px 10px}.sd-actions{gap:6px}.sd-content{grid-template-columns:1fr}.sd-map-panel{height:67dvh;min-height:330px}.sd-sidebar{min-height:0}.sd-sidebar-scroll{overflow:visible}.sd-legend{width:164px;left:12px}.sd-map-title{left:12px;font-size:10px}.sd-actions button{font-size:10px;padding:8px 10px}.sd-region{height:33px}.sd-settings{width:300px}.sd-kpi>strong{font-size:24px}.sd-kpi small{font-size:9px}}
 
 .sd-network-screen h2{margin-bottom:12px}
-.sd-network-group+.sd-network-group{margin-top:14px;padding-top:12px;border-top:1px solid #e5eae3}
+.sd-network-group+.sd-network-group{margin-top:14px;padding-top:12px;border-top:1px solid var(--workspace-line)}
 .sd-network-focus strong{margin-left:auto;white-space:nowrap}
 .sd-network-dot{display:inline-block;margin-right:4px;width:10px;height:10px;border-radius:2px;flex:none}
-.sd-network-amount{margin:6px 0;font-size:12px;color:#263e32;font-weight:600}
-.sd-network-group details{font-size:12px;color:#376251}
+.sd-network-amount{margin:6px 0;font-size:12px;color:var(--workspace-text);font-weight:600}
+.sd-network-group details{font-size:12px;color:var(--workspace-text-soft)}
 .sd-network-group summary{cursor:pointer}
 .sd-network-group details .sd-text-button{margin-top:4px}
-.sd-map-views{display:flex;flex-wrap:wrap;gap:6px;padding:0 20px 10px}
-.sd-map-views button{border:1px solid #dce6dc;background:#fff;color:#315347;border-radius:6px;padding:6px 12px;font-size:12px;white-space:nowrap}
-.sd-map-views button:hover,.sd-map-views button[aria-pressed=true]{background:#245849;color:#fff;border-color:#245849}
-.sd-map-views button:focus-visible{outline:2px solid #348965;outline-offset:2px}
+.sd-map-views{display:flex;flex-wrap:wrap;gap:6px}
+.sd-map-views button{border:1px solid var(--workspace-line);background:var(--workspace-surface);color:var(--workspace-text-soft);border-radius:6px;padding:6px 12px;font-size:12px;white-space:nowrap}
+.sd-map-views button:hover,.sd-map-views button[aria-pressed=true]{background:var(--workspace-accent-soft);color:var(--workspace-accent);border-color:var(--workspace-line-strong)}
+.sd-workspace :is(button,select,input,summary):focus-visible{outline:2px solid var(--workspace-accent);outline-offset:2px}
 .sd-legend .sd-load-dot{border-radius:50%;background:currentColor}
-.sd-legend .sd-load-dot.hollow{background:#fff;border:1.5px solid currentColor}
-.sd-station-card{margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #e5eae3}
+.sd-legend .sd-load-dot.hollow{background:var(--workspace-surface);border:1.5px solid currentColor}
+.sd-station-card{margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--workspace-line)}
 .sd-station-card dd,.sd-station-row strong{white-space:nowrap}
 .sd-station-row span{text-align:left}
 .sd-advanced{margin:12px 0;border-block:1px solid var(--line);padding:10px 0}.sd-advanced summary{cursor:pointer;color:var(--ink);font-weight:600}
-.sd-kpis.sd-gap-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
+
 .sd-gap-kpis>.sd-kpi:nth-child(n){display:flex}
 .sd-gap-card{flex-direction:row;align-items:center;justify-content:flex-start;gap:12px}
-.sd-gap-ring{background:conic-gradient(#b97438 var(--progress),#72b49a 0)}
+.sd-gap-ring{background:conic-gradient(var(--workspace-orange) var(--progress),var(--workspace-green) 0)}
 .sd-gap-copy{display:grid;gap:6px;min-width:0}
-.sd-gap-copy>span{font-size:12px;font-weight:600;color:#496054}
+.sd-gap-copy>span{font-size:12px;font-weight:600;color:var(--workspace-text-soft)}
 .sd-gap-copy>small{line-height:1.5;overflow-wrap:anywhere}
-@media(max-width:780px){.sd-gap-card{flex-direction:column;align-items:flex-start}}
-@media(max-width:650px){.sd-kpis.sd-gap-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sd-gap-kpis>.sd-kpi:last-child{grid-column:1/-1}}
-.sd-overview-strip{margin:0;padding:0 22px 12px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;background:#f8faf7}
-.sd-overview-strip>div{padding:7px 11px;border:1px solid var(--line);border-radius:7px;background:#fff;display:flex;align-items:baseline;justify-content:space-between;gap:4px 8px;flex-wrap:wrap}
-.sd-overview-strip dt{font-size:11px;color:#496054}
+.sd-overview-strip{margin:0;padding:0 0 12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;background:var(--workspace-bg-raised)}
+.sd-overview-strip>div{padding:7px 11px;border:1px solid var(--line);border-radius:7px;background:var(--workspace-surface);display:flex;align-items:baseline;justify-content:space-between;gap:4px 8px;flex-wrap:wrap}
+.sd-overview-strip dt{font-size:11px;color:var(--workspace-text-soft)}
 .sd-overview-strip dd{margin:0;font-weight:650;white-space:nowrap}
 .sd-allocation-list{list-style:none;margin:0;padding:0}
 .sd-allocation-list li+li{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
 .sd-allocation-list .sd-note{margin-top:5px}
-@media(max-width:900px){.sd-overview-strip{padding-inline:12px;grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.sd-header h1{font-size:16px;line-height:1.3;margin:0;font-weight:650}
+.sd-header{justify-content:flex-start;flex-wrap:wrap}
+.sd-actions{margin-left:auto;flex-wrap:wrap}
+.sd-map-views button{padding:5px 10px}
+.sd-map-views{flex-shrink:0}
+.sd-content.sd-map-only{grid-template-columns:minmax(0,1fr)}
+.sd-kpis{display:grid;gap:7px;padding:10px 0}
+.sd-kpi,.sd-gap-kpis .sd-kpi{min-height:0;padding:10px 12px}
+.sd-kpi>strong{font-size:22px}
+.sd-ring{width:52px;height:52px}
+.sd-ring strong{width:42px;height:42px;line-height:42px;font-size:19px}
+.sd-tabs button{padding-inline:5px;letter-spacing:0}
+.sd-overview-strip>div{padding:6px 7px}
+.sd-overview-strip dt{font-size:10px}
+@media(max-width:540px){
+  .sd-header h1{font-size:14px}
+  .sd-actions .sd-settings-toggle{display:none}
+  .sd-actions button{padding-inline:7px}
+  .sd-map-views button{padding-inline:7px}
+}
 </style>

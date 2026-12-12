@@ -2,13 +2,11 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <title>城市充电桩三维智能选址平台</title>
+    <title>城市充电基础设施决策平台</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <link href="./SuperMap3D/Widgets/widgets.css" rel="stylesheet">
-    <script src="./SuperMap3D/SuperMap3D.js"></script>
-    <script>window.Cesium = window.SuperMap3D;</script>
-    <link rel="stylesheet" href="/style.css?v=20260810-scheme-guide">
+    <link rel="stylesheet" href="/workspace-theme.css">
+    <link rel="stylesheet" href="/style.css?v=20261212-home-district-shares">
 </head>
 <body>
     <svg class="nav-icon-defs" aria-hidden="true" focusable="false">
@@ -71,7 +69,7 @@
                 <div id="dropdown-data" class="dropdown-content">
                     <a href="#" onclick="openDataInputModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-upload"></use></svg><span>数据输入管理</span></a>
                     <a id="data-storage-menu" href="#" onclick="openStorageModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-database"></use></svg><span>数据存储管理</span></a>
-                    <a href="#" onclick="switchTo3D(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-home"></use></svg><span>返回首页</span></a>
+                    <a href="#" onclick="showHome(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-home"></use></svg><span>返回首页</span></a>
                 </div>
             </div>
             <div class="dropdown">
@@ -96,8 +94,42 @@
         <div class="user-info">👤 规划管理员</div>
     </header>
 
-    <div id="cesiumContainer"></div>
+    <section id="home-map" aria-label="武汉市概览">
+        <div id="home-map-view" tabindex="0" aria-label="武汉三维地图。用方向键旋转，按加号或减号缩放。">
+            <canvas id="home-map-canvas" aria-hidden="true"></canvas>
+            <canvas id="home-map-road-trails" aria-hidden="true" hidden></canvas>
+            <div id="home-map-districts" aria-hidden="true"></div>
+            <div id="home-map-station-markers" role="group" aria-label="充电站点标记"></div>
+        </div>
+        <p id="home-map-status" role="status">正在加载武汉三维地图…</p>
+        <aside id="home-map-controls" aria-labelledby="home-map-title" hidden>
+            <h2 id="home-map-title">武汉三维地图</h2>
+            <p>拖动旋转，滚轮缩放。点击充电站模型查看站名。</p>
+            <label><input id="home-map-boundary" type="checkbox" checked> 市域轮廓</label>
+            <label><input id="home-map-water" type="checkbox" checked> 主要水系</label>
+            <label><input id="home-map-roads" type="checkbox" checked disabled> 骨干道路流光</label>
+            <label><input id="home-map-stations" type="checkbox" checked disabled> 三维充电站点（POI）</label>
+            <button id="home-map-reset" type="button">恢复三维视角</button>
+        </aside>
+    </section>
     <div id="map2d"></div>
+
+    <aside id="home-overview" class="home-overview" aria-labelledby="home-station-share-title">
+        <h2 id="home-station-share-title">充电站点分布</h2>
+        <p id="home-station-share-context">各区占全市站点的比例</p>
+        <div id="home-station-donut" class="home-station-donut" role="img" aria-label="充电站点占比环形图">
+            <div><strong id="home-station-donut-value">—</strong><span id="home-station-donut-unit">全市站点</span></div>
+        </div>
+        <p id="home-map-stations-status" role="status" hidden></p>
+        <div id="home-map-station-name" role="status" hidden></div>
+        <div id="home-map-district-stats" class="home-map-district-table" hidden>
+            <table aria-label="各区充电站点数量及占全市比例">
+                <thead><tr><th scope="col">区划</th><th scope="col">站点数</th><th scope="col">占比</th></tr></thead>
+                <tbody id="home-map-district-rows"></tbody>
+            </table>
+            <p class="home-map-stats-note">按站点 POI 统计。点击区名筛选地图。</p>
+        </div>
+    </aside>
 
     <section id="charging-module" class="charging-module" aria-hidden="true">
         <header class="charging-module-bar">
@@ -105,7 +137,7 @@
                 <strong id="charging-module-title">城市充电需求热力分析</strong>
                 <span id="charging-module-status" class="charging-module-status">正在连接分析服务...</span>
             </div>
-            <button class="charging-module-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+            <button class="charging-module-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
         </header>
         <iframe
             id="charging-module-frame"
@@ -122,7 +154,7 @@
                 <h1>时空演化推演</h1>
                 <span id="temporal-data-status" class="temporal-data-status">正在读取聚合数据...</span>
             </div>
-            <button class="temporal-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+            <button class="temporal-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
         </header>
         <div class="temporal-layout">
             <aside class="temporal-sidebar">
@@ -273,7 +305,7 @@
                         <option value="">读取站点...</option>
                     </select>
                 </label>
-                <button class="operations-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+                <button class="operations-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
             </div>
         </header>
         <div class="operations-content">
@@ -340,7 +372,7 @@
                 <h1>充电设施数据输入管理</h1>
                 <span id="data-input-status" class="data-input-status">录入充电站及充电桩基础信息</span>
             </div>
-            <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">&times;</button>
+            <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">&times;</button>
         </header>
         <div class="data-input-layout">
             <aside class="data-input-form-panel">
@@ -422,7 +454,7 @@
             </div>
             <div class="storage-header-actions">
                 <button id="storage-refresh" class="storage-icon-btn" type="button" title="刷新报告" aria-label="刷新报告">&#8635;</button>
-                <button class="storage-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">&times;</button>
+                <button class="storage-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">&times;</button>
             </div>
         </header>
         <div class="storage-layout">
@@ -462,7 +494,7 @@
                             <h2 id="storage-detail-title">选址方案报告</h2>
                             <p id="storage-detail-meta"></p>
                         </div>
-                        <button id="storage-restore-btn" class="storage-primary-btn" type="button">在三维地图中恢复</button>
+                        <button id="storage-restore-btn" class="storage-primary-btn" type="button">在地图中恢复</button>
                     </div>
                     <section class="storage-parameter-section">
                         <h3>方案参数</h3>
@@ -502,7 +534,7 @@
             </div>
             <div class="scheme-guide-header-actions">
                 <button id="scheme-guide-reset" class="selection-sidebar-close scheme-guide-reset" type="button" title="重新开始" aria-label="重新开始">&#8635;</button>
-                <button class="selection-sidebar-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+                <button class="selection-sidebar-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
             </div>
         </div>
         <nav class="scheme-guide-progress" aria-label="新建方案步骤">
@@ -715,7 +747,8 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20261212-supply-demand-home"></script>
+    <script src="/app.js?v=20261212-home-map"></script>
+    <script type="module" src="/src/home-map.js"></script>
     
 <!-- Coze 智能体显示位置 -->
 <button
