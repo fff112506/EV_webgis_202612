@@ -359,14 +359,14 @@ function openChargingModule(view = 'hotspot') {
     moduleUrl.searchParams.set('embed', '1');
     moduleUrl.searchParams.set('view', view);
     moduleUrl.searchParams.set('api', CHARGING_API_BASE);
-    moduleUrl.searchParams.set('tdt', TDT_TOKEN);
+    const tiandituKey = new URLSearchParams(window.location.search).get('tdt');
+    if (tiandituKey) moduleUrl.searchParams.set('tdt', tiandituKey);
 
     const moduleTitles = {
         'supply-demand': '城市供需概览',
         community: '小区供需专题',
         coverage: '区域充电服务覆盖分析',
         hotspot: '城市充电需求热力分析',
-        orders: '充电订单空间分析',
         'scheme-comparison': '智能选址方案多维分析'
     };
     title.textContent = moduleTitles[view] || '充电设施空间分析';
