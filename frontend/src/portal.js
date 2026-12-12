@@ -367,6 +367,7 @@ function openChargingModule(view = 'hotspot') {
         community: '小区供需专题',
         coverage: '区域充电服务覆盖分析',
         hotspot: '城市充电需求热力分析',
+        orders: '订单空间分析',
         'scheme-comparison': '智能选址方案多维分析'
     };
     title.textContent = moduleTitles[view] || '充电设施空间分析';
