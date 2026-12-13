@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-VERSION = "3.1.0"
+VERSION = "3.1.1"
 PATH = Path(__file__).resolve().parents[2] / ".dynamic-demand" / "model.json"
 TTL = 30 * 86400
 
@@ -32,7 +32,19 @@ def load(path, stamp):
     body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
     if wrapper["sha256"] != sha256(body).hexdigest():
         raise ValueError
-    if data["meta"]["version"] != VERSION:
+    meta = data["meta"]
+    if meta["version"] == "3.1.0":
+        # Previous snapshots always had real time curves, including global fallback.
+        meta.update(
+            model_type="M1" if meta["fallback"] else "M2",
+            dynamic_supported=True,
+            sources=[
+                "public.charging_demand",
+                "public.charging_station",
+                "public.charging_order",
+            ],
+        )
+    elif meta["version"] != VERSION:
         raise ValueError
     return data
 

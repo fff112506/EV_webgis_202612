@@ -1,46 +1,55 @@
-# 阶段 3.1 动态潜在公共充电需求
+# 阶段 3.1 动态潜在公共充电需求 · 轻量构建
 
-当前仅有合成样本与模拟会话验证。未在武汉真实订单上估计参数，没有真实精度结论。原有 POST /api/v1/demand/hotspot 继续按关键词计算，新增 GET 接口单独使用实验快照。前端、社区、选址、平衡与方案均未切换模型。
+## Windows 本地运行
 
-## 本地只读实验
-
-使用项目已有 Python 环境、backend/requirements.txt 与本机后端配置。建议使用只读账号，确认 PostgreSQL 12+、PostGIS、三张 public 表 SELECT 权限及上海本地时间含义。训练前固定时间切分日，以下日期为示例，切分日归后段。在仓库根目录激活虚拟环境后执行
+从仓库根目录进入已配置好的后端环境，使用已有 Python 依赖、数据库配置和具备 SELECT 权限的账号。需要 PostgreSQL 12+、PostGIS 和三张 public 表。构建无需启动 Web 服务。首次运行前确认当前分支和本地修改。
 
 ```powershell
+git switch feature/spatiotemporal-demand-model
+git pull --ff-only origin feature/spatiotemporal-demand-model
 cd backend
-python -m pytest -q tests/test_dynamic_demand.py
-python -m app.dynamic.train --cutoff 2025-01-01
+python -m app.dynamic.train
+Get-Content .\.dynamic-demand\build.json -Raw -Encoding UTF8 | ConvertFrom-Json | Select-Object -ExpandProperty meta
 ```
 
-命令完成全部实验，并用全期数据单独选参拟合供新接口使用的模型。无需运行网页。按项目常规方式启动后端进行 HTTP 验证。只在本地受控目录保留 .dynamic-demand/model.json 和 experiment.json，后者含站点标识及统计曲线，不得上传。重新运行会替换这两个文件，比较多个切分前请另存报告并核对 meta.created。模型文件以临时文件原子替换，按修改时间缓存，检查 SHA-256、版本及 30 天有效期。源表变化无法自动感知，数据或参数变化后重跑。数据库异常时离线命令退出，旧快照在有效期内仍可读取。在线不连接订单库，缺失、过期和损坏返回 503。快照校验用于发现损坏，仅使用可信文件。
+不再传入旧参数 --cutoff。命令默认连接超时 10 秒，单条 SQL 超时 180 秒，可用 --timeout 300 调整，允许范围为 1 至 3600 秒。它不限制整个进程或网络传输总时长。专用站名单默认空，确认编码和实际 ID 后可重复传入 --exclude-station 后接整数 ID。没有依据时保持默认。
 
-## 数据与参数
+七步均刷新输出，耗时较长时每 15 秒打印当前阶段及已用时间。Ctrl+C 中止并释放会话，驱动或操作系统可能延迟响应。若某一步较慢，请记录步骤、规模、耗时及错误类型，不分享连接字符串、订单或快照。
 
-- app/dynamic/data.py 在可重复读、只读事务内将 charging_order 按站点、开始日、小时和车辆标签聚合。station_id 对应 charging_station.id。缺 ID、缺时间、无有效位置、专用站、公交订单按顺序互斥扣除。仅对 station_type 或 internal_station 明确写明公交专用的站点作排除，不推断名称或布尔值。car_type 与 car_purpose 精确标签见 ORDERS，未知用途保留，私家车仅按用途标记，单独重算后比较共同站点曲线。
-- 每站去掉首末有记录日期。中间无单日按零计，停运与缺报不可区分。保留至少 30 个内部日、100 单且两类日期都有订单的站点。自然周一至五和周末分别累计 24 小时，除以对应日数得日均小时量，再除以日总量得 P。日期因子 R 为各站两类日总量分别除以本站两类算术均值后的可信度加权平均，两类 R 均值为 1，不处理调休。
-- charging_demand 以 id 串联原始与有效点。复用 legacy/demand.py 的 prepare、classify、WEIGHTS，按多级类型、名称与关键词识别，剔除停车、出入口、充电设施、现有站同坐标点及同名同址重复。交通 9、办公 7、商业 6 分别映射 transport、office、commercial。其余有效分类合并为 public，包括教育、医疗、公共服务、体育各 5，其他 3，以及仅在规则实际命中时的居住 8。public 是剩余场景合并项。未补造社区点。app/services/residential_service.py 已引用 residential_community 的户数、车位、几何、质量与匹配字段，可评估独立居住暴露量，须先核验覆盖、重复和住宅私充替代，当前未纳入。
-- 全域点需全部分类，PostGIS 将 WGS84 投影为 EPSG:32650，离线 cKDTree 一次计算最大 1500 米内站点与 POI 的稀疏距离，不依赖未核验的数据库索引。严格小于 50 米的站点按连通分量成组，包括传递近邻。每场景累加 W × exp(−距离² / (2 × (sigma × 半径)²))，按站归一化为 X。无 POI 时 X 为零，仅贡献全局先验和规模，预测用全局曲线。
-- app/dynamic/model.py 中 q 为 log(1+单数) × √min(天数,365) / 训练组内站数，再调至均值 1。T₀ 为训练站 P 的 q 加权均值。投影梯度法最小化 Σ q‖P−XT‖² + λ‖T−T₀‖²，每场景每类日期投影至 24 维概率单纯形。步长取正则化 Gram 矩阵最大特征值倒数，变化低于 1e-8 停止，最多 2500 步。
-- 默认半径 1000 米、sigma 0.5、λ 1。单因素另试 500/1500 米、sigma 1、λ 0.1/10、训练最低 200 单。消融另试 sigma 0 即无衰减、等权、取消站点归一化（日均量除以训练总体日均总量），这些只作对照。验证站门槛固定 100，保持可比。非穷举搜索。
-- 训练内最多四折分组验证，按 M2 的 MAE 选择，须优于同配置 M1、各折均未回退且最大逐小时折间标准差不超过 0.05。少于三组、秩不足 4、任一场景占比至少 10% 的支持站少于两个、条件数大于 100、未收敛或无稳定收益时回退 M1。阈值均为初始假设。常数列相关性占位为零，结合 constant 判断。全期推荐参数只适用于本次快照。
-- 指数 D = W × T × R，按 500 米格、district_id 和场景预聚合基础权重。各小时沿用相同尺度。热力为格心加权点，未插值。指数不能换算为订单、电量或未满足量。
+1. 在独立只读、可重复读事务中读取 charging_demand 与 charging_station。PostGIS 将 WGS84 投影到 EPSG:32650。
+2. 单次查询 charging_order 按站点、上海本地日期、开始小时和车辆标签聚合。Python 每批处理至多 5 万行聚合数据，最终保留聚合结果。关闭会话后执行建模。
+3. 排除缺失站点或时间、位置不可关联、明确公交专用站、名单站和公交订单。站名不参与判断，数字编码不作推断，缺失用途或车型不单独剔除。去掉首末观测日期，内部无单日计零。要求至少 30 个内部日、100 单，两类日期各有订单。按自然工作日和周末计算日均小时量，各自归一化。内部缺报与停运不可区分。
+4. 复用 legacy/demand.py 的分类、去重、设施排除及九类基础权重。办公、商业、交通分别保留，其余有效类别归入综合公共服务。按严格小于 50 米的连通分量分组。只计算 1000 米内的邻域，按基础权重乘 exp(−距离² / (2 × 500²)) 累加为四场景占比。无覆盖站只贡献全局时间规律和规模。按 500 米格、区和场景预聚合。
+5. 检查矩阵及样本条件，最多拟合一次。没有参数搜索、交叉验证、消融或留出实验。
+6. 确定 M2、M1 或 M0，检查输出有效性并记录来源。
+7. 写入 backend/.dynamic-demand/model.json，另存 build.json。两者均为本地文件，不提交。报告中的 seconds 记录七步耗时，meta 记录筛选、有效站点与订单、空间组、场景支持度、秩、条件数、拟合状态、权重、模型类型和原因，snapshot 给出路径。核对两个文件的 meta.created 是否对应同一次构建。
 
-## HTTP 验证
+## 模型与降级
 
-共同前缀 /api/v1/demand，成功字段见 data。
+工程默认值未经真实数据选优。q 取 log(1+单数) × √min(天数,365) / 组内站数，再缩放至均值 1。全局 T₀ 为各站归一化曲线 P 的 q 加权平均。日期系数 R 为各站两类日总量除以本站两类算术均值后的 q 加权平均。动态指数为 POI 基础权重 W × 时间权重 T × R。跨小时共用尺度，不能换算为订单、电量或未满足量。
 
-| GET 路径示例 | 核对项 |
+| 输出 | 条件与行为 |
 |---|---|
-| /dynamic/model | 版本、时间、配置、筛选、无覆盖站、诊断、回退原因及曲线，日期和场景顺序见 days 与 scenes |
-| /dynamic/pois?source=raw&limit=100&offset=0 | 原始分类字符串与关键词计数、分页点 |
-| /dynamic/pois?source=effective | 有效细分类与四场景统计，可按 district_id 筛选 |
-| /dynamic?day=weekday&hour=8 | heat 为米制 x、y、指数三元组，districts 为分区小时值，hourly 为范围内 24 小时总曲线 |
-| /dynamic?day=weekend&hour=18&scene=office&detail=points | WGS84 点与指数，可加 district_id，detail=summary 省略空间数组 |
+| M2 | 至少 4 个有覆盖站、3 个有覆盖独立组，每类占比达到 10% 的站至少 2 个，矩阵秩为 4、条件数不超过 100。投影梯度最小化 Σ q‖P−XT‖² + 1.0‖T−T₀‖²，最多 2500 步，容差 1e-8。收敛且四场景两类日期权重有限、非负、每天 24 小时和为 1 时启用 |
+| M1 | 场景条件不满足、数值异常、未收敛或权重非法，所有场景共用真实订单 T₀ |
+| M0 | 订单为空、无有效站点曲线或全局时间规律无效时，仅返回 W。首次构建若基础数据已读成功但订单查询失败，也可发布 M0。时间权重和日期系数均为 null |
+| 不可用 | 无有效 POI 或无法核验设施时构建报错。无可用快照时 GET 返回 503 |
 
-## 真实实验待办
+数据库异常不替换已有快照。订单查询成功但返回空集属于数据降级，会生成 M0。模型与简报分别使用同目录临时文件原子发布，写入中断不会发布半个文件。快照按修改时间缓存并校验 SHA-256，有效期 30 天。兼容有效的 3.1.0 旧快照，3.1.1 才是轻量版本。数据变化需手动重建。
 
-1. 先核对车辆、用途、专用站枚举与时间字段，确认混合站不被误排。对照用户给出的 1,715,927 单、68 站、4,089 缺 ID、19,379 原始点基线，记录快照差异。检查 screening、thresholds、private 和有效点细分类。按原因统计的站点可重叠。
-2. experiment.json 按 station_ids 对齐观测天数、单量、日均量、profiles、groups 和 coverage。检查各半径无覆盖站、唯一点数、默认衰减构成、秩、支持和相关性。selected_composition 为最终配置。inner_trials 记录敏感性、消融及稳定性，不能当独立测试成绩。
-3. 分别核对 spatial 最多五折、district 可行行政区留出和 temporal 未来共同站点。空间折按组隔离，行政区留出同时剔除跨区近邻。时间段分别截边、筛选和归一化，只复用静态逐站空间特征，训练期重建分组。POI 与站点仅有当前快照，无法消除历史环境变化偏差。无可行折时为空或标明 skip。
-4. 对照 M0 均匀 1/24、M1 全局、M2 含回退的未见样本 MAE、RMSE 和逐站逐日型 Pearson 均值。常数曲线相关系数无定义，查看 defined。检查各折差值、回退及私家车子集偏差，不以外层结果反复调参。若独立验证无稳定改善，保持现有业务默认并讨论全局基线。
-5. 核对热力、点、分区及 hourly 同小时总和，记录训练峰值内存、耗时、快照大小和接口延迟。关注武昌与蔡甸集中、头部站规模、快充占优和用途缺失。站点曲线预测不能证明全市绝对需求准确或消除空间偏差。
+## 本地接口验收与前端接入
+
+启动现有后端后，在 PowerShell 中按实际端口检查。
+
+```powershell
+$base = 'http://127.0.0.1:8000/api/v1/demand/dynamic'
+(Invoke-RestMethod "$base/model").data
+(Invoke-RestMethod "$base/pois?source=raw&limit=5").data
+(Invoke-RestMethod "$base/pois?source=effective&limit=5").data
+(Invoke-RestMethod "${base}?day=weekday&hour=8&detail=summary").data
+(Invoke-RestMethod "${base}?day=weekend&hour=18&scene=office&detail=heat").data
+```
+
+- 先检查 model_type、dynamic_supported、fallback、sources 和 created。M1 应说明场景共用时间规律。M0 禁用日期、时间切换并隐藏曲线，仍传合法 day、hour，hourly 为 null，intensity 为静态总强度。503 展示服务状态，不补假数据。
+- 支持 day=weekday 或 weekend、hour=0 至 23、scene=office/commercial/transport/public、district_id。省略场景或行政区即全选。detail=points 为 WGS84 点，heat 为米制格心三元组，summary 省略空间数组。核对同一筛选下 intensity、分区之和、点之和及热力之和。动态模式应与 hourly 对应小时一致。
+- 原 POST /api/v1/demand/hotspot 继续保留。当前仅完成隔离测试，仍需本地验证实际编码、数据库聚合耗时、样本支持、模型快照及 HTTP 响应。样本站点地理集中、快充偏多和用途缺失会限制解释范围。

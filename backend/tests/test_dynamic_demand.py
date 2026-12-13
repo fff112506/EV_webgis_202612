@@ -6,9 +6,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from app.api.demand import router
-from app.dynamic import snapshot
-from app.dynamic.data import profiles, read, screen, spatial_features
-from app.dynamic.train import build, save, temporal
+from app.dynamic import model as fitter
+from app.dynamic import snapshot, train
+from app.dynamic.data import profiles, read_base, read_orders, screen, spatial_features
+from app.dynamic.train import build, save
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -84,34 +85,27 @@ def test_groups_and_fallback():
     sites[1]["x"] = 30
     sites[2]["x"] = 60
     raw.append(dict(raw[0], id=20, poi_type="停车场"))
-    points, x, g, report = spatial_features(raw, sites, [0, 1, 2, 3])
+    points, x, g = spatial_features(raw, sites, [0, 1, 2, 3])
     assert len(points) == 4 and g[0] == g[1] == g[2] != g[3]
-    assert x[500, 0.5][1, 0] == 1
-    model, _ = build(raw, sites, orders, pd.Timestamp("2024-02-20"))
-    assert model["meta"]["fallback"]
+    assert x[1, 0] == 1
+    model = build(raw, sites, orders)
+    assert model["meta"]["model_type"] == "M1"
     assert np.allclose(model["meta"]["curves"], model["meta"]["global_curve"])
 
 
-def test_experiment_and_api(tmp_path, monkeypatch):
+def test_single_fit_and_api(tmp_path, monkeypatch):
     raw, sites, orders = fixture()
-    cutoff = pd.Timestamp("2024-02-20")
-    model, report = build(raw, sites, orders, cutoff)
+    from unittest.mock import patch
+
+    with patch.object(fitter, "solve", wraps=fitter.solve) as solver:
+        model = build(raw, sites, orders)
+        solver.assert_called_once()
     meta = model["meta"]
+    assert meta["model_type"] == "M2"
     assert not meta["fallback"]
-    assert len(report["inner_trials"]) == 10
-    assert len(report["district"]) == 6
     assert np.min(meta["curves"]) >= 0
     np.testing.assert_allclose(meta["curves"].sum(-1), 1)
     np.testing.assert_allclose(meta["scale"], [4 / 3, 2 / 3])
-    for result in [report["temporal"], *report["spatial"]]:
-        scores = result["scores"]
-        assert scores["M2"]["mae"] < scores["M1"]["mae"]
-    orders.loc[orders.day >= cutoff, "hour"] = 22
-    ids = report["station_ids"]
-    _, features, _, _ = spatial_features(raw, sites, ids)
-    changed = temporal(sites, orders, cutoff, ids, features)
-    assert changed["config"] == report["temporal"]["config"]
-    assert changed["scores"] != report["temporal"]["scores"]
     monkeypatch.setattr(snapshot, "PATH", tmp_path / "model.json")
     app = FastAPI()
     app.include_router(router)
@@ -119,7 +113,6 @@ def test_experiment_and_api(tmp_path, monkeypatch):
     url = "/api/v1/demand/dynamic"
     assert client.get(url + "/model").status_code == 503
     save(snapshot.PATH, model)
-    save(tmp_path / "experiment.json", report)
     assert client.get(url + "/model").json()["data"]["stations"] == 48
     assert client.get(url + "/pois?source=raw").json()["data"]["total"] == 48
     assert (
@@ -147,10 +140,16 @@ def test_experiment_and_api(tmp_path, monkeypatch):
 
 def test_read_only():
     db = MagicMock()
-    db.execute.return_value.mappings.return_value.all.return_value = [
-        dict(day="2024-01-01")
+    db.execute.return_value.keys.return_value = [
+        "station_id",
+        "day",
+        "hour",
+        "tag",
+        "n",
     ]
-    read(db)
+    db.execute.return_value.fetchmany.return_value = []
+    read_base(db)
+    assert read_orders(db).empty
     queries = [str(c.args[0]) for c in db.execute.call_args_list]
     assert "READ ONLY" in queries[0]
     assert len([q for q in queries if "charging_order" in q]) == 1
@@ -160,27 +159,150 @@ def test_read_only():
 def test_mixed_decay_and_missing_scene():
     raw, sites, _ = fixture(2)
     raw[1]["x"] = 800
-    _, features, _, report = spatial_features(raw, sites, [0, 1])
-    assert report[500]["empty"] == 1
-    assert features[500, 0.5][0, 0] == 1
-    assert features[1000, 0.5][0, 0] > features[1000, 0][0, 0]
-    assert features[1500, 0.5][1].sum() == 0
+    _, x, _ = spatial_features(raw, sites, [0, 1])
+    assert x[0, 0] > 7 / 13
+    assert x[1].sum() == 0
 
 
-def test_db_failure_does_not_publish(monkeypatch, tmp_path):
+@pytest.mark.parametrize("bad", [None, np.nan, np.inf, -1, 1, "error"])
+def test_failed_fit(monkeypatch, bad):
+    def fail(*args):
+        if bad == "error":
+            raise np.linalg.LinAlgError()
+        return None if bad is None else np.full((4, 2, 24), bad)
+
+    monkeypatch.setattr(fitter, "solve", fail)
+    meta = build(*fixture(8))["meta"]
+    assert meta["model_type"] == "M1" and meta["fallback"]
+    assert np.allclose(meta["curves"], meta["global_curve"])
+    assert np.allclose(meta["curves"].sum(-1), 1)
+
+
+def test_numeric_codes_and_manual_exclusion():
+    _, sites, orders = fixture(3)
+    for site in sites:
+        site.update(station_type=1, internal_station=2)
+    kept, stats = screen(orders, sites, [1])
+    assert set(kept.station_id) == {0, 2}
+    assert stats["dedicated"] > 0
+
+
+def test_static(tmp_path, monkeypatch):
+    raw, sites, rows = fixture(4)
+    for orders in [None, rows.iloc[:0], rows.iloc[:5]]:
+        result = build(raw, sites, orders)
+        assert result["meta"]["model_type"] == "M0"
+        assert result["meta"]["curves"] is None
+    monkeypatch.setattr(snapshot, "PATH", tmp_path / "model.json")
+    save(snapshot.PATH, result)
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    for day, hour in [("weekday", 5), ("weekend", 21)]:
+        d = client.get(
+            f"/api/v1/demand/dynamic?day={day}&hour={hour}&detail=points"
+        ).json()["data"]
+        assert not d["dynamic_supported"] and d["hourly"] is None
+        assert d["intensity"] == 27
+        assert all(p["weight"] == p["index"] for p in d["points"])
+
+
+def test_no_pois():
+    from fastapi import HTTPException
+
+    _, sites, orders = fixture(1)
+    with pytest.raises(HTTPException, match="需求"):
+        build([], sites, orders)
+
+
+@pytest.mark.parametrize("failure", ["base", "orders", "interrupt", "ok", "first"])
+def test_cli(tmp_path, monkeypatch, failure, capsys):
+    import json
     import sys
 
-    from app.dynamic import train
     from sqlalchemy.exc import OperationalError
 
-    monkeypatch.setattr(sys, "argv", ["train", "--cutoff", "2025-01-01"])
-    monkeypatch.setattr(train, "PATH", tmp_path / "model.json")
-    db = MagicMock()
-    db.execute.side_effect = OperationalError("query", {}, Exception("sensitive"))
-    session = MagicMock()
-    session.return_value.__enter__.return_value = db
+    monkeypatch.setattr(sys, "argv", ["train"])
+    path = tmp_path / "model.json"
+    monkeypatch.setattr(train, "PATH", path)
+    if failure != "first":
+        path.write_bytes(b"previous")
+    engine, session = MagicMock(), MagicMock()
+    monkeypatch.setattr(train, "create_engine", engine)
     monkeypatch.setattr(train, "SessionLocal", session)
-    with pytest.raises(SystemExit, match="只读查询") as exc:
+    raw, sites, orders = fixture(8)
+    error = OperationalError("query", {}, Exception("sensitive"))
+    base = MagicMock(return_value=(raw, sites))
+    read = MagicMock(return_value=orders)
+    if failure == "base":
+        base.side_effect = error
+    if failure in ("orders", "first"):
+        read.side_effect = error
+    if failure == "interrupt":
+        read.side_effect = KeyboardInterrupt
+    monkeypatch.setattr(train.data, "read_base", base)
+    monkeypatch.setattr(train.data, "read_orders", read)
+    if failure in ("ok", "first"):
         train.main()
-    assert "sensitive" not in str(exc.value)
-    assert not list(tmp_path.iterdir())
+        report = json.loads((tmp_path / "build.json").read_text())
+        assert len(report["seconds"]) == 7
+        assert report["meta"]["model_type"] == ("M2" if failure == "ok" else "M0")
+        assert "[7/7]" in capsys.readouterr().out
+    else:
+        with pytest.raises(SystemExit) as exc:
+            train.main()
+        assert "sensitive" not in str(exc.value)
+        assert path.read_bytes() == b"previous"
+    assert engine.call_args.kwargs["connect_args"]["connect_timeout"] == 10
+    session.return_value.__exit__.assert_called_once()
+    engine.return_value.dispose.assert_called_once()
+
+
+def test_atomic_interrupt(monkeypatch, tmp_path):
+    path = tmp_path / "model.json"
+    path.write_bytes(b"previous")
+    monkeypatch.setattr(train.os, "replace", MagicMock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        save(path, {"test": 1})
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == b"previous"
+
+
+def test_aggregate_batch():
+    db = MagicMock()
+    db.execute.return_value.keys.return_value = [
+        "station_id",
+        "day",
+        "hour",
+        "tag",
+        "n",
+    ]
+    db.execute.return_value.fetchmany.side_effect = [
+        [(1, "2025-01-01", 4, "other", 8)],
+        [(2, "2025-02-01", 3, "bus", 1)],
+        [],
+    ]
+    orders = read_orders(db)
+    assert orders.n.sum() == 9
+    assert orders.day.dt.month.tolist() == [1, 2]
+
+
+def test_legacy_snapshot(tmp_path):
+    result = build(*fixture(8))
+    result["meta"]["version"] = "3.1.0"
+    del result["meta"]["dynamic_supported"]
+    del result["meta"]["model_type"]
+    path = tmp_path / "model.json"
+    save(path, result)
+    assert snapshot.load(path, 1)["meta"]["model_type"] == "M2"
+
+
+def test_ill_conditioned_and_invalid_global():
+    _, _, orders = fixture(8)
+    samples, _ = profiles(orders)
+    x = np.tile(np.eye(4), (2, 1)) * 0.001 + 0.999 / 4
+    state = fitter.fit(samples, x, np.arange(8))
+    assert state["model_type"] == "M1" and state["fallback"] == "ill_conditioned"
+    samples[0][0][0, 0] = np.nan
+    state = fitter.fit(samples, x, np.arange(8))
+    assert state["model_type"] == "M0" and not state["dynamic_supported"]

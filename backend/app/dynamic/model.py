@@ -1,36 +1,10 @@
-"""Grouped inner selection, constrained calibration and independent evaluation."""
-
-from dataclasses import asdict, dataclass, replace
+"""Single constrained fit with a real global prior and static fallback."""
 
 import numpy as np
-from sklearn.model_selection import GroupKFold
 
-
-@dataclass(frozen=True)
-class Config:
-    radius: int = 1000
-    sigma: float = 0.5
-    ridge: float = 1
-    minimum: int = 100
-    trust: bool = True
-    normalize: bool = True
-
-
-def candidates():
-    # One-factor sensitivity around the initial configuration.
-    base = Config()
-    return [
-        base,
-        replace(base, radius=500),
-        replace(base, radius=1500),
-        replace(base, sigma=0),
-        replace(base, sigma=1),
-        replace(base, ridge=0.1),
-        replace(base, ridge=10),
-        replace(base, minimum=200),
-        replace(base, trust=False),
-        replace(base, normalize=False),
-    ]
+RIDGE = 1.0
+MAX_ITER = 2500
+TOL = 1e-8
 
 
 def simplex(a):
@@ -44,9 +18,9 @@ def solve(x, p, q, prior, ridge):
     rhs = (x.T @ (q[:, None] * p.reshape(len(x), 48))).reshape(4, 2, 24) + ridge * prior
     step = 1 / np.linalg.eigvalsh(gram)[-1]
     t = np.tile(prior, (4, 1, 1))
-    for _ in range(2500):
+    for _ in range(MAX_ITER):
         new = simplex(t - step * (np.einsum("ij,jdh->idh", gram, t) - rhs))
-        if np.max(abs(new - t)) < 1e-8:
+        if np.max(abs(new - t)) < TOL:
             return new
         t = new
     return None
@@ -57,157 +31,79 @@ def diagnostics(x):
     norms = np.linalg.norm(centered, axis=0)
     z = centered / np.maximum(norms, 1e-12)
     rank = int(np.linalg.matrix_rank(x))
+    condition = float(np.linalg.cond(x)) if rank == 4 else None
     return dict(
         rank=rank,
         correlation=(z.T @ z).tolist(),
         constant=(norms < 1e-12).tolist(),
         support=(x >= 0.1).sum(0).tolist(),
-        condition=float(np.linalg.cond(x)) if rank == 4 else None,
+        condition=condition
+        if condition is not None and np.isfinite(condition)
+        else None,
     )
 
 
-class Study:
-    def __init__(self, profiles, ids, features, groups):
-        self.ids = np.array(ids)
-        self.groups = groups
-        self.features = features
-        self.p, self.rates, self.n, self.days = map(
-            np.array, zip(*(profiles[i] for i in ids))
-        )
+def valid_weights(t, shape):
+    return (
+        t is not None
+        and np.shape(t) == shape
+        and np.isfinite(t).all()
+        and np.min(t) >= 0
+        and np.allclose(t.sum(-1), 1, atol=TOL, rtol=0)
+    )
 
-    def fit(self, idx, c):
-        idx = idx[self.n[idx] >= c.minimum]
-        if not len(idx):
-            return None
-        _, inv, size = np.unique(
-            self.groups[idx], return_inverse=True, return_counts=True
-        )
-        q = np.log1p(self.n[idx]) * np.sqrt(np.minimum(self.days[idx], 365)) / size[inv]
-        if not c.trust:
-            q = np.ones(len(idx))
+
+def fit(samples, x, groups):
+    state = dict(
+        model_type="M0",
+        dynamic_supported=False,
+        curves=None,
+        global_curve=None,
+        scale=None,
+        diagnostics=dict(rank=None, condition=None, support=[0] * 4),
+        fit_status="skipped",
+        fallback="no_eligible_profiles",
+        weights_valid=None,
+    )
+    if not samples:
+        return state
+    p, rates, n, days = map(np.array, zip(*(samples[i] for i in sorted(samples))))
+    _, inv, size = np.unique(groups, return_inverse=True, return_counts=True)
+    q = np.log1p(n) * np.sqrt(np.minimum(days, 365)) / size[inv]
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         q /= q.mean()
-        p = self.p[idx]
-        rates = self.rates[idx]
-        scale = np.average(rates / rates.mean(1, keepdims=True), axis=0, weights=q)
-        if not c.normalize:
-            # Fit daily volumes on a common scale then convert to shares.
-            p = (
-                p
-                * rates[:, :, None]
-                / np.average(rates, axis=0, weights=q)[None, :, None]
-            )
         prior = np.average(p, axis=0, weights=q)
-        x = self.features[c.radius, c.sigma][idx]
-        info = diagnostics(x)
-        reason = None
-        t = None
-        if info["rank"] < 4 or min(info["support"]) < 2:
-            reason = "insufficient_support"
-        elif info["condition"] > 100:
-            reason = "ill_conditioned"
-        else:
-            t = solve(x, p, q, prior, c.ridge)
-            if t is None:
-                reason = "nonconvergence"
-        return dict(
-            global_curve=prior,
-            scale=scale,
-            curves=t if t is not None else np.tile(prior, (4, 1, 1)),
-            fallback=reason,
-            diagnostics=info,
-            stations=len(idx),
-            orders=int(self.n[idx].sum()),
-        )
-
-    def predict(self, fit, c, test):
-        x = self.features[c.radius, c.sigma][test]
-        m1 = np.broadcast_to(fit["global_curve"], (len(test), 2, 24))
-        m2 = np.einsum("ij,jdh->idh", x, fit["curves"])
-        m2[x.sum(1) == 0] = m1[x.sum(1) == 0]
-        return dict(M0=np.full_like(m1, 1 / 24), M1=m1, M2=m2)
-
-    def select(self, train):
-        count = len(set(self.groups[train]))
-        trials = []
-        best = None
-        if count >= 3:
-            folds = list(
-                GroupKFold(min(count, 4), shuffle=True, random_state=31).split(
-                    train, groups=self.groups[train]
-                )
-            )
-            for c in candidates():
-                fits = []
-                predictions = []
-                for a, b in folds:
-                    fit = self.fit(train[a], c)
-                    if fit is None:
-                        break
-                    fits.append(fit)
-                    predictions.append(self.predict(fit, c, train[b]))
-                if len(fits) != len(folds):
-                    trials.append(dict(config=asdict(c), skip="empty_training_fold"))
-                    continue
-                y = self.p[np.concatenate([train[b] for a, b in folds])]
-                scores = {
-                    m: metrics(y, np.concatenate([p[m] for p in predictions]))
-                    for m in predictions[0]
-                }
-                instability = float(np.std([f["curves"] for f in fits], axis=0).max())
-                failures = [f["fallback"] for f in fits if f["fallback"]]
-                trials.append(
-                    dict(
-                        config=asdict(c),
-                        scores=scores,
-                        max_hour_sd=instability,
-                        fallbacks=failures,
-                    )
-                )
-                # Ablations intentionally excluded from deployment.
-                if (
-                    c.normalize
-                    and c.trust
-                    and c.sigma
-                    and not failures
-                    and instability <= 0.05
-                ):
-                    if scores["M2"]["mae"] + 1e-10 < scores["M1"]["mae"] and (
-                        best is None or scores["M2"]["mae"] < best[0]
-                    ):
-                        best = scores["M2"]["mae"], c
-        c = best[1] if best else Config()
-        fit = self.fit(train, c)
-        if not best:
-            fit["fallback"] = fit["fallback"] or (
-                "too_few_groups" if count < 3 else "no_stable_inner_gain"
-            )
-            fit["curves"] = np.tile(fit["global_curve"], (4, 1, 1))
-        return c, fit, trials
-
-    def validate(self, train, test, target):
-        c, fit, _ = self.select(train)
-        predictions = self.predict(fit, c, test)
-        return dict(
-            config=asdict(c),
-            train=fit["stations"],
-            test_ids=self.ids[test],
-            train_ids=self.ids[train[self.n[train] >= c.minimum]],
-            test=len(test),
-            fallback=fit["fallback"],
-            scores={m: metrics(target, p) for m, p in predictions.items()},
-        )
-
-
-def metrics(y, p):
-    diff = y - p
-    a = y - y.mean(-1, keepdims=True)
-    b = p - p.mean(-1, keepdims=True)
-    denom = np.linalg.norm(a, axis=-1) * np.linalg.norm(b, axis=-1)
-    valid = denom > 1e-12
-    corr = (a * b).sum(-1)[valid] / denom[valid]
-    return dict(
-        mae=float(abs(diff).mean()),
-        rmse=float(np.sqrt((diff**2).mean())),
-        correlation=float(corr.mean()) if corr.size else None,
-        defined=int(corr.size),
+        scale = np.average(rates / rates.mean(1, keepdims=True), axis=0, weights=q)
+    if not (
+        valid_weights(prior, (2, 24)) and np.isfinite(scale).all() and np.min(scale) > 0
+    ):
+        return dict(state, fallback="invalid_global_profile", weights_valid=False)
+    state.update(
+        model_type="M1",
+        dynamic_supported=True,
+        global_curve=prior,
+        scale=scale,
+        curves=np.tile(prior, (4, 1, 1)),
+        weights_valid=True,
     )
+    try:
+        if not np.isfinite(x).all() or np.min(x) < 0:
+            return dict(state, fallback="invalid_features")
+        info = diagnostics(x)
+        state["diagnostics"] = info
+        covered = x.sum(1) > 0
+        if covered.sum() < 4 or len(set(groups[covered])) < 3:
+            return dict(state, fallback="insufficient_sites_or_groups")
+        if min(info["support"]) < 2 or info["rank"] < 4:
+            return dict(state, fallback="insufficient_support_or_rank")
+        if info["condition"] is None or info["condition"] > 100:
+            return dict(state, fallback="ill_conditioned")
+        with np.errstate(invalid="raise", over="raise", divide="raise"):
+            t = solve(x, p, q, prior, RIDGE)
+        if t is None:
+            return dict(state, fallback="nonconvergence", fit_status="iteration_limit")
+        if not valid_weights(t, (4, 2, 24)):
+            return dict(state, fallback="invalid_weights", fit_status="invalid")
+    except (ArithmeticError, ValueError, RuntimeError, np.linalg.LinAlgError):
+        return dict(state, fallback="numerical_failure", fit_status="failed")
+    return dict(state, model_type="M2", curves=t, fallback=None, fit_status="converged")

@@ -72,10 +72,15 @@ def dynamic(
     snapshot = current()
     meta = snapshot["meta"]
     d = meta["days"].index(day)
-    curves = {
-        s: [v * meta["scale"][d] for v in t[d]]
-        for s, t in zip(meta["scenes"], meta["curves"])
-    }
+    dynamic_supported = meta["dynamic_supported"]
+    curves = (
+        {
+            s: [v * meta["scale"][d] for v in t[d]]
+            for s, t in zip(meta["scenes"], meta["curves"])
+        }
+        if dynamic_supported
+        else {}
+    )
     totals = Counter()
     districts = Counter()
     heat = defaultdict(float)
@@ -85,18 +90,24 @@ def dynamic(
             scene and scene != s
         ):
             continue
-        value = w * curves[s][hour]
+        value = w * curves[s][hour] if dynamic_supported else w
         totals[s] += w
         districts[region] += value
         if detail == "heat":
             heat[x, y] += value
     result = dict(
+        model_type=meta["model_type"],
+        dynamic_supported=dynamic_supported,
+        fallback=meta["fallback"],
         unit="相对潜在公共充电需求指数",
         day=day,
         hour=hour,
         version=meta["version"],
         districts=[dict(district_id=k, index=v) for k, v in districts.items()],
-        hourly=[sum(w * curves[s][h] for s, w in totals.items()) for h in range(24)],
+        intensity=sum(districts.values()),
+        hourly=[sum(w * curves[s][h] for s, w in totals.items()) for h in range(24)]
+        if dynamic_supported
+        else None,
     )
     if detail == "heat":
         result.update(
@@ -110,7 +121,12 @@ def dynamic(
         result.update(
             crs="EPSG:4326",
             points=[
-                dict(p, index=p["weight"] * curves[p["scene"]][hour])
+                dict(
+                    p,
+                    index=p["weight"] * curves[p["scene"]][hour]
+                    if dynamic_supported
+                    else p["weight"],
+                )
                 for p in snapshot["points"]
                 if (not scene or scene == p["scene"])
                 and (district_id is None or district_id == p["district_id"])

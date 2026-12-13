@@ -11,7 +11,11 @@ from sqlalchemy import text
 
 SCENES = ("office", "commercial", "transport", "public")
 DAYS = ("weekday", "weekend")
-RADII = (500, 1000, 1500)
+RADIUS = 1000
+SIGMA = 500
+GROUP_DISTANCE = 50
+MINIMUM = 100
+MIN_DAYS = 30
 GRID = 500
 
 # Aggregate on the server. Preserve counts for mutually exclusive rejection reasons.
@@ -31,7 +35,7 @@ SELECT station_id,day,hour,tag,count(*) AS n FROM tagged GROUP BY 1,2,3,4
 """
 
 
-def read(db):
+def read_base(db):
     db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     db.execute(text("SET LOCAL TIME ZONE 'Asia/Shanghai'"))
 
@@ -44,7 +48,7 @@ def read(db):
         CASE WHEN {lng} BETWEEN 113 AND 116 AND {lat} BETWEEN 29 AND 32
         THEN ST_Transform(ST_SetSRID(ST_MakePoint({lng},{lat}),4326),32650) END AS p
         FROM public.{table})
-        SELECT *,ST_X(p) AS x,ST_Y(p) AS y FROM src ORDER BY id
+        SELECT id,district_id,{fields},longitude,latitude,ST_X(p) AS x,ST_Y(p) AS y FROM src ORDER BY id
         """)
             )
             .mappings()
@@ -60,16 +64,31 @@ def read(db):
     stations = spatial(
         "charging_station", "station_type,internal_station", "wgs84_lng", "wgs84_lat"
     )
-    orders = pd.DataFrame(db.execute(text(ORDERS)).mappings().all())
-    if orders.empty:
-        raise ValueError("订单为空")
+    return pois, stations
+
+
+def read_orders(db):
+    result = db.execute(text(ORDERS))
+    columns = list(result.keys())
+    chunks = []
+    while batch := result.fetchmany(50000):
+        chunk = pd.DataFrame.from_records(batch, columns=columns)
+        chunk["tag"] = chunk.tag.astype("category")
+        chunks.append(chunk)
+        if len(chunks) % 5 == 0:
+            print(f"[2/7] 已处理约 {len(chunks) * 50000} 行聚合记录", flush=True)
+    orders = (
+        pd.concat(chunks, ignore_index=True)
+        if chunks
+        else pd.DataFrame(columns=columns)
+    )
     orders["day"] = pd.to_datetime(orders.day)
-    return pois, stations, orders
+    return orders
 
 
-def screen(orders, stations):
+def screen(orders, stations, excluded=()):
     valid = {s["id"]: s for s in stations if coordinates(s)}
-    dedicated = {
+    dedicated = set(excluded) | {
         i
         for i, s in valid.items()
         if any(
@@ -98,7 +117,7 @@ def screen(orders, stations):
     return orders.loc[reason == "eligible"].copy(), stats
 
 
-def profiles(rows, minimum=100, days=30):
+def profiles(rows, minimum=MINIMUM, days=MIN_DAYS):
     """Trim both endpoint dates, count silent interior days in exposure."""
     out = {}
     audit = Counter()
@@ -153,32 +172,19 @@ def spatial_features(raw, stations, ids):
                 y=p["y"],
             )
         )
+    if not ids:
+        return points, np.zeros((0, 4)), np.array([], dtype=int)
     tree = station_tree(stations, ids)
     groups = spatial_groups(tree)
     poi_tree = cKDTree([[p["x"], p["y"]] for p in points])
-    pairs = tree.sparse_distance_matrix(poi_tree, max(RADII), output_type="coo_matrix")
+    pairs = tree.sparse_distance_matrix(poi_tree, RADIUS, output_type="coo_matrix")
     weights = np.array([p["weight"] for p in points])[pairs.col]
     labels = np.array([SCENES.index(p["scene"]) for p in points])[pairs.col]
-    features = {}
-    report = {}
-    for radius in RADII:
-        use = pairs.data <= radius
-        counts = np.bincount(pairs.row[use], minlength=len(ids))
-        for sigma in (0, 0.5, 1):
-            matrix = np.zeros((len(ids), 4))
-            decay = (
-                np.exp(-0.5 * (pairs.data[use] / (sigma * radius)) ** 2) if sigma else 1
-            )
-            np.add.at(matrix, (pairs.row[use], labels[use]), weights[use] * decay)
-            matrix /= np.maximum(matrix.sum(1, keepdims=True), 1e-12)
-            features[radius, sigma] = matrix
-        report[radius] = dict(
-            empty=int(sum(counts == 0)),
-            unique_pois=len(set(pairs.col[use])),
-            counts=counts.tolist(),
-            composition=features[radius, 0.5].tolist(),
-        )
-    return points, features, groups, report
+    matrix = np.zeros((len(ids), len(SCENES)))
+    decay = np.exp(-0.5 * (pairs.data / SIGMA) ** 2)
+    np.add.at(matrix, (pairs.row, labels), weights * decay)
+    matrix /= np.maximum(matrix.sum(1, keepdims=True), 1e-12)
+    return points, matrix, groups
 
 
 def station_tree(stations, ids):
@@ -188,7 +194,7 @@ def station_tree(stations, ids):
 
 
 def spatial_groups(tree):
-    graph = tree.sparse_distance_matrix(tree, 50, output_type="coo_matrix")
-    graph.data = (graph.data < 50).astype(float)
+    graph = tree.sparse_distance_matrix(tree, GROUP_DISTANCE, output_type="coo_matrix")
+    graph.data = (graph.data < GROUP_DISTANCE).astype(float)
     graph.eliminate_zeros()
     return connected_components(graph, directed=False)[1]
