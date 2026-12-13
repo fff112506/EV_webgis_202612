@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.config.model_defaults import (
     DEFAULT_DEMAND_WEIGHT_FIELD,
@@ -17,7 +18,6 @@ from app.config.model_defaults import (
     resolve_model_parameters,
 )
 from app.core.config import get_settings
-from app.gateways.spatial_client import spatial_client
 from app.repositories.siting_repository import SitingRepository
 from app.schemas.siting import (
     Bounds,
@@ -33,6 +33,7 @@ from app.schemas.siting import (
     SitingResultData,
     SitingSchemeAnalysisRequest,
 )
+from app.services.coverage_network import get_network, reachable_coverage
 from app.services.evaluation.evaluation_service import evaluate_scheme_policy, evaluate_schemes
 from app.services.optimizers.siting_models import run_location_model
 from app.services.siting_candidate_service import build_candidate_points_from_source
@@ -40,9 +41,6 @@ from app.services.siting_candidate_service import build_candidate_points_from_so
 AVERAGE_SITE_COST = 800000.0
 DEFAULT_COVERAGE_RADIUS_METERS = 1500.0
 EXISTING_STATION_EXCLUSION_DISTANCE_METER = 150.0
-ANALYSIS_DATASET_SRID = 4547
-
-settings = get_settings()
 
 
 async def get_models() -> Dict[str, Any]:
@@ -1907,17 +1905,13 @@ async def _build_scheme_analysis_map_result(
                 }
                 for item in demand_rows
             ]
-    if analysis_type == "buffer" and result_data.scheme.model_status == "imported":
-        distance_meter = distance_value * 1000 if distance_unit == "kilometer" else distance_value
-        service_areas = _build_postgis_buffer_fallback(db, result_data.selected_sites, distance_meter)
-    else:
-        service_areas = await _build_scheme_service_area_geojson(
-            db=db,
-            selected_sites=result_data.selected_sites,
-            analysis_type=analysis_type,
-            distance_value=distance_value,
-            distance_unit=distance_unit,
+    try:
+        service_areas = await run_in_threadpool(
+            _build_scheme_service_area_geojson,
+            db, result_data.selected_sites, analysis_type, distance_value, distance_unit,
         )
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "服务区计算失败，请检查 PostGIS 和道路数据") from exc
     return {
         "selected_sites": {
             "type": "FeatureCollection",
@@ -1984,261 +1978,62 @@ async def _build_scheme_analysis_map_result(
     }
 
 
-async def _build_scheme_service_area_geojson(
+def _build_scheme_service_area_geojson(
     db: Session,
     selected_sites: List[SelectedSite],
     analysis_type: str,
     distance_value: float,
     distance_unit: str,
 ) -> Dict[str, Any]:
-    if analysis_type in {"network_distance", "network_time"}:
-        return await _build_network_service_areas_from_sites(
-            db,
-            selected_sites,
-            analysis_type,
-            distance_value,
-            distance_unit,
-        )
-    return await _build_supermap_buffer_service_areas_from_sites(
-        db,
-        selected_sites,
-        distance_value,
-        distance_unit,
-    )
-
-
-async def _build_supermap_buffer_service_areas_from_sites(
-    db: Session,
-    selected_sites: List[SelectedSite],
-    distance_value: float,
-    distance_unit: str,
-) -> Dict[str, Any]:
-    distance_meter = float(
-        distance_value * 1000 if distance_unit == "kilometer" else distance_value
-    )
-    source_table = f"scheme_analysis_sites_{int(datetime.now().timestamp())}"
-    source_dataset = f"{source_table}@{settings.supermap_spatial_datasource}"
-    result_table = f"scheme_analysis_buffer_{int(datetime.now().timestamp())}"
-
-    try:
-        db.execute(text(f'DROP TABLE IF EXISTS public."{source_table}"'))
-        db.execute(
-            text(
-                f"""
-                CREATE TABLE public."{source_table}" (
-                    smid BIGINT PRIMARY KEY,
-                    smgeometry geometry(POINT, {ANALYSIS_DATASET_SRID}) NOT NULL,
-                    site_name VARCHAR(255) NULL
-                )
-                """
-            )
-        )
-
-        for index, site in enumerate(selected_sites, start=1):
-            db.execute(
-                text(
-                    f"""
-                    INSERT INTO public."{source_table}" (smid, smgeometry, site_name)
-                    VALUES (
-                        :smid,
-                        ST_Transform(
-                            ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326),
-                            {ANALYSIS_DATASET_SRID}
-                        ),
-                        :site_name
-                    )
-                    """
-                ),
-                {
-                    "smid": index,
-                    "longitude": float(site.longitude),
-                    "latitude": float(site.latitude),
-                    "site_name": site.name,
-                },
-            )
-        db.commit()
-
-        await spatial_client.create_dataset_buffer(
-            dataset_name=source_dataset,
-            attribute_filter="SmID >= 1",
-            distance_meter=distance_meter,
-            result_dataset_name=result_table,
-            is_union=False,
-        )
-
-        rows = (
-            db.execute(
-                text(
-                    f"""
-                SELECT
-                    smid,
-                    ST_AsGeoJSON(
-                        ST_Transform(
-                            ST_SetSRID(smgeometry, {ANALYSIS_DATASET_SRID}),
-                            4326
-                        )
-                    ) AS geometry_json
-                FROM public."{result_table}"
-                ORDER BY smid
-                """
-                )
-            )
-            .mappings()
-            .all()
-        )
-
-        return {
-            "type": "FeatureCollection",
-            "features": [
-                {
-                    "type": "Feature",
-                    "geometry": json.loads(row["geometry_json"]),
-                    "properties": {"id": int(row["smid"])},
-                }
-                for row in rows
-            ],
-        }
-    except Exception:
-        return _build_postgis_buffer_fallback(db, selected_sites, distance_meter)
-    finally:
-        try:
-            db.execute(text(f'DROP TABLE IF EXISTS public."{source_table}"'))
-            db.commit()
-        except Exception:
-            db.rollback()
-
-
-def _build_postgis_buffer_fallback(
-    db: Session,
-    selected_sites: List[SelectedSite],
-    distance_meter: float,
-) -> Dict[str, Any]:
+    """Preserve one WGS84 feature per site without staging database tables."""
+    is_time = analysis_type == "network_time"
+    cutoff = distance_value * 1000 if not is_time and distance_unit == "kilometer" else distance_value
     features = []
+    network = None
+    if analysis_type != "buffer":
+        network = get_network(db)
+        working_graph = network.graph.copy()
+        settings = get_settings()
+
     for index, site in enumerate(selected_sites, start=1):
-        row = (
-            db.execute(
-                text(
-                    """
-                SELECT ST_AsGeoJSON(
-                    ST_Buffer(
-                        geography(ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326)),
-                        :distance_meter
-                    )::geometry
-                ) AS geometry_json
-                """
-                ),
-                {
-                    "longitude": float(site.longitude),
-                    "latitude": float(site.latitude),
-                    "distance_meter": distance_meter,
-                },
+        coords = {"longitude": float(site.longitude), "latitude": float(site.latitude)}
+        properties = {"id": index, "site_id": site.site_id, "name": site.name}
+        if network is None:
+            geometry_json = db.execute(text("""
+                SELECT ST_AsGeoJSON(ST_Buffer(
+                    ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326)::geography,
+                    :radius
+                )::geometry)
+            """), {**coords, "radius": cutoff}).scalar_one()
+        else:
+            center = db.execute(text("""
+                SELECT ST_X(point) AS x, ST_Y(point) AS y FROM (
+                    SELECT ST_Transform(ST_SetSRID(
+                        ST_MakePoint(:longitude, :latitude), 4326), 4547) AS point
+                ) projected
+            """), coords).mappings().one()
+            area, diagnostics = reachable_coverage(
+                network, [{"id": site.site_id, "x": center["x"], "y": center["y"]}],
+                cutoff, "time" if is_time else "distance",
+                snap_tolerance=settings.coverage_snap_tolerance_m,
+                connector_speed=settings.coverage_connector_speed_kmh,
+                road_buffer=settings.coverage_road_buffer_m,
+                working_graph=working_graph,
             )
-            .mappings()
-            .first()
-        )
-        features.append(
-            {
-                "type": "Feature",
-                "geometry": json.loads(row["geometry_json"]),
-                "properties": {"id": index, "site_id": site.site_id, "name": site.name},
-            }
-        )
+            if area.is_empty:
+                reason = "；".join(diagnostics["warnings"]) or "没有可达路段"
+                raise HTTPException(422, f"站点 {site.site_id} 无法生成路网服务区：{reason}")
+            geometry_json = db.execute(text("""
+                SELECT ST_AsGeoJSON(ST_Transform(ST_GeomFromWKB(:geometry, 4547), 4326))
+            """), {"geometry": area.wkb}).scalar_one()
+            properties.update(coverage_method=diagnostics["coverage_method"],
+                              direction=diagnostics["direction"])
+        features.append({
+            "type": "Feature",
+            "geometry": json.loads(geometry_json),
+            "properties": properties,
+        })
     return {"type": "FeatureCollection", "features": features}
-
-
-async def _build_network_service_areas_from_sites(
-    db: Session,
-    selected_sites: List[SelectedSite],
-    analysis_type: str,
-    distance_value: float,
-    distance_unit: str,
-) -> Dict[str, Any]:
-    centers = []
-    for site in selected_sites:
-        row = (
-            db.execute(
-                text(
-                    """
-                SELECT
-                    ST_X(ST_Transform(ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326), 4547)) AS x,
-                    ST_Y(ST_Transform(ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326), 4547)) AS y
-                """
-                ),
-                {
-                    "longitude": float(site.longitude),
-                    "latitude": float(site.latitude),
-                },
-            )
-            .mappings()
-            .first()
-        )
-        centers.append({"x": float(row["x"]), "y": float(row["y"])})
-
-    weight_value = float(
-        distance_value
-        if analysis_type == "network_time"
-        else (distance_value * 1000 if distance_unit == "kilometer" else distance_value)
-    )
-    weight_field_name = "time" if analysis_type == "network_time" else "distance"
-    result = await spatial_client.create_service_area(
-        centers=centers,
-        weights=[weight_value] * len(centers),
-        weight_field_name=weight_field_name,
-    )
-    features = []
-    for index, area in enumerate(
-        result["supermap_result"].get("serviceAreaList") or [], start=1
-    ):
-        region = area.get("serviceRegion")
-        if not region:
-            continue
-        features.append(
-            {
-                "type": "Feature",
-                "geometry": _transform_service_region_to_wgs84(db, region),
-                "properties": {"id": index},
-            }
-        )
-    return {"type": "FeatureCollection", "features": features}
-
-
-def _transform_service_region_to_wgs84(
-    db: Session, service_region: Dict[str, Any]
-) -> Dict[str, Any]:
-    points = service_region.get("points") or []
-    parts = service_region.get("parts") or []
-    coordinates = []
-    start_index = 0
-    for part_size in parts:
-        ring_points = points[start_index : start_index + part_size]
-        ring = [[point["x"], point["y"]] for point in ring_points]
-        if ring and ring[0] != ring[-1]:
-            ring.append(ring[0])
-        coordinates.append(ring)
-        start_index += part_size
-
-    row = (
-        db.execute(
-            text(
-                """
-            SELECT ST_AsGeoJSON(
-                ST_Transform(
-                    ST_SetSRID(ST_GeomFromGeoJSON(:geometry_json), 4547),
-                    4326
-                )
-            ) AS geometry_json
-            """
-            ),
-            {
-                "geometry_json": json.dumps(
-                    {"type": "Polygon", "coordinates": coordinates}, ensure_ascii=False
-                ),
-            },
-        )
-        .mappings()
-        .first()
-    )
-    return json.loads(row["geometry_json"])
 
 
 def _build_scheme_analysis_summary(

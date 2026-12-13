@@ -15,23 +15,12 @@ class Settings(BaseSettings):
     app_env: str = "development"
 
     # ==========================
-    # SuperMap
-    # ==========================
-    supermap_base_url: str
-    supermap_map_service: str
-    supermap_data_service: str
-    supermap_spatial_service: str
-    supermap_transportation_service: str = "transportationAnalyst-EV_Platform/rest"
+    # GeoServer 与道路网络
     community_geoserver_wms_url: str = "http://100.87.199.45:8080/geoserver/wuhan_ev/wms"
     coverage_road_buffer_m: float = Field(default=50, gt=0, le=1000)
     coverage_snap_tolerance_m: float = Field(default=300, gt=0, le=5000)
     coverage_connector_speed_kmh: float = Field(default=5, gt=0)
     coverage_network_cache_seconds: float = Field(default=300, ge=0)
-
-    # Buffer 分析需要
-    supermap_spatial_datasource: str
-    supermap_charging_station_dataset: str
-    supermap_transportation_network_dataset: str = "cWH_road_network@PostGIS_EV"
 
     request_timeout_seconds: float = 10.0
 
@@ -53,54 +42,6 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
-
-    # ==========================
-    # SuperMap Map URL
-    # ==========================
-    @property
-    def supermap_map_url(self) -> str:
-        return (
-            f"{self.supermap_base_url.rstrip('/')}/"
-            f"{self.supermap_map_service.lstrip('/')}"
-        )
-
-    # ==========================
-    # SuperMap Data URL
-    # ==========================
-    @property
-    def supermap_data_url(self) -> str:
-        return (
-            f"{self.supermap_base_url.rstrip('/')}/"
-            f"{self.supermap_data_service.lstrip('/')}"
-        )
-
-    # ==========================
-    # SuperMap Spatial URL
-    # ==========================
-    @property
-    def supermap_spatial_url(self) -> str:
-        return (
-            f"{self.supermap_base_url.rstrip('/')}/"
-            f"{self.supermap_spatial_service.lstrip('/')}"
-        )
-
-    @property
-    def supermap_transportation_url(self) -> str:
-        return (
-            f"{self.supermap_base_url.rstrip('/')}/"
-            f"{self.supermap_transportation_service.lstrip('/')}"
-        )
-
-    # ==========================
-    # SuperMap Dataset
-    # cWH_POI_EV_1@PostGIS_EV
-    # ==========================
-    @property
-    def supermap_charging_station_dataset_name(self) -> str:
-        return (
-            f"{self.supermap_charging_station_dataset}"
-            f"@{self.supermap_spatial_datasource}"
-        )
 
 
 @lru_cache

@@ -87,10 +87,13 @@ def get_network(db) -> RoadNetwork:
 
 
 def reachable_coverage(network, stations, cutoff, weight, *, snap_tolerance,
-                       connector_speed, road_buffer):
+                       connector_speed, road_buffer, working_graph=None):
     """Include partial edges; snapping and access connectors consume the budget."""
-    graph = network.graph.copy()
+    # A multi-site request can reuse its own copy. Never mutate the cached graph.
+    graph = network.graph.copy() if working_graph is None else working_graph
     origin = "coverage-origin"
+    if origin in graph:
+        graph.remove_node(origin)
     graph.add_node(origin)
     pieces, warnings = [], []
     snapped_count = 0
