@@ -32,3 +32,4 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+/backend/.dynamic-demand/
