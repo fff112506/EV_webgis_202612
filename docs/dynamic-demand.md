@@ -12,12 +12,59 @@ python -m app.dynamic.train
 Get-Content .\.dynamic-demand\build.json -Raw -Encoding UTF8 | ConvertFrom-Json | Select-Object -ExpandProperty meta
 ```
 
-不再传入旧参数 --cutoff。命令默认连接超时 10 秒，单条 SQL 超时 180 秒，可用 --timeout 300 调整，允许范围为 1 至 3600 秒。它不限制整个进程或网络传输总时长。专用站名单默认空，确认编码和实际 ID 后可重复传入 --exclude-station 后接整数 ID。没有依据时保持默认。
+## 读取模式与故障定位
 
-七步均刷新输出，耗时较长时每 15 秒打印当前阶段及已用时间。Ctrl+C 中止并释放会话，驱动或操作系统可能延迟响应。若某一步较慢，请记录步骤、规模、耗时及错误类型，不分享连接字符串、订单或快照。
+以下命令都在 backend 目录运行，每次选择一条。保留原项目虚拟环境和本机配置，离线与 CSV 模式无需数据库在线。三个模式选项互斥。
 
-1. 在独立只读、可重复读事务中读取 charging_demand 与 charging_station。PostGIS 将 WGS84 投影到 EPSG:32650。
-2. 单次查询 charging_order 按站点、上海本地日期、开始小时和车辆标签聚合。Python 每批处理至多 5 万行聚合数据，最终保留聚合结果。关闭会话后执行建模。
+```powershell
+# 默认优先读完整缓存
+python -m app.dynamic.train
+
+# 忽略缓存，从远程重新读取全部三张表
+python -m app.dynamic.train --refresh
+
+# 仅使用完整缓存，缺失或校验失败直接退出
+python -m app.dynamic.train --offline
+
+# Python 读取大页不稳定时减小页长
+python -m app.dynamic.train --refresh --page-size 250 --timeout 120 --read-timeout 900
+
+# 全期订单聚合超时时，改为每 31 天一个区间
+python -m app.dynamic.train --refresh --order-days 31 --read-timeout 1800
+```
+
+如没有可用完整缓存，省略 --refresh 可续用同一来源 24 小时内的基础表进度，包括首次订单失败后改用 --order-days 31 的情况。若已有完整缓存，默认始终优先使用它。完整缓存不自动过期，源表变化后需主动刷新。快照的 30 天有效期与输入缓存分开计算。
+
+- 每张表单独启动 spawn 进程，独立只读、可重复读事务。连接超时 10 秒，SQL 超时默认 180 秒，服务端游标分次 FETCH，每个进程从启动到退出默认最多 600 秒。失败后整表最多重试一次，超时或 Ctrl+C 时终止子进程，必要时强制结束。不同表读取时间可能不同，不保证跨表处于同一个数据库快照。构建期间不要并发运行多次。
+- charging_demand 先计数，随后按 id 严格递增分页，默认 1000 行，校验顺序与总数。charging_station 计数后一次读取必要字段，build.json 的 meta.station_records 记录实际数量。用户本机曾查得 76 条，不预设固定条数，也不更换来源。只传 WGS84 经纬度，不传几何对象，使用已有 Rasterio 在本地批量转 EPSG:32650。
+- charging_order 默认只执行一条聚合查询，按站点、上海日期、小时、标签分组。PostgreSQL 服务端游标每批传输至多 10000 个聚合行，直接写入本地临时文件。模型计算时 pandas 仍会加载完整聚合表，需预留内存。按日期备用模式先取最早和最晚日期，再按左闭右开区间聚合，另查时间为空的订单。各自然日不会跨批。若时间字段缺索引，分批可能重复扫描，优先用默认全期查询。
+- 每步输出开始、结束、耗时与规模，长步骤每 15 秒提示。记录 SQL 超时、读取进程超时、传输失败或缓存错误对应的表和批次。查询与网络延迟仍可能叠加，不能只依据总时间断定原因。专用站名单默认空，仅确认真实 ID 后重复传入 --exclude-station 后接整数。
+
+## 本地缓存与 CSV 备用导入
+
+缓存位于 backend/.dynamic-demand/cache/。current.json 指向已通过校验的整批文件，partial.json 仅保存未完成远程批次的基础表进度。清单包含来源、批次、表名、各表生成时间、字段版本、行数及 SHA-256。远程来源按主机、端口、库及用户的摘要核验。不同来源不拼接；CSV 三表必须来自同一批导出。旧内容文件不会自动清理，注意本地空间。整个 .dynamic-demand 目录已被 Git 忽略，仍须保护本机文件。不要提交导出数据。
+
+1. 在 DBeaver 使用新连接，打开 [完整只读 SQL](dynamic-demand-export.sql)。在同一会话执行开头的事务与时区设置，逐条执行三个 SELECT 并导出全部结果，完成后执行 ROLLBACK。不要让导出另开连接、只导出当前页或截断文本。
+2. 将三个文件放在同一目录，例如 backend/.dynamic-demand/import/。使用 UTF-8（允许 BOM）、英文逗号、首行字段名、双引号包裹含特殊字符字段、空字段表示 NULL、日期 YYYY-MM-DD、小数点和无千分位数字。保留 SQL 的列名及顺序。total_rows 是整个结果的行数，用于识别截断导出。空文件或仅含表头的导出会被拒绝。
+3. 文件及字段如下。订单文件只能包含聚合数据。
+
+| 文件 | 字段顺序 |
+|---|---|
+| charging_demand.csv | id,district_id,poi_type,keyword,poi_name,district,longitude,latitude,total_rows |
+| charging_station.csv | id,district_id,station_type,internal_station,longitude,latitude,total_rows |
+| charging_order.csv | station_id,day,hour,tag,n,total_rows |
+
+```powershell
+python -m app.dynamic.train --csv-dir .\.dynamic-demand\import
+python -m app.dynamic.train --offline
+```
+
+导入成功后，该批 CSV 成为当前缓存。远程与 CSV 均走相同的本地投影、清洗、场景构建与拟合流程。首次构建如果仅远程订单读取失败而无旧快照或完整缓存，可发布静态 M0，保留基础表以便续传，不能把该批次当作完整离线缓存。刷新出错时保留已有有效快照和完整缓存。各文件独立原子替换，快照最后发布，正常异常时作回滚。若系统断电，请比对 build.json 的 inputs.batch、快照 meta.input_batch 和 current.json 的 batch。
+
+## 构建步骤
+
+1. 读取或导入基础点并本地投影。
+2. 读取聚合订单或本地缓存。
 3. 排除缺失站点或时间、位置不可关联、明确公交专用站、名单站和公交订单。站名不参与判断，数字编码不作推断，缺失用途或车型不单独剔除。去掉首末观测日期，内部无单日计零。要求至少 30 个内部日、100 单，两类日期各有订单。按自然工作日和周末计算日均小时量，各自归一化。内部缺报与停运不可区分。
 4. 复用 legacy/demand.py 的分类、去重、设施排除及九类基础权重。办公、商业、交通分别保留，其余有效类别归入综合公共服务。按严格小于 50 米的连通分量分组。只计算 1000 米内的邻域，按基础权重乘 exp(−距离² / (2 × 500²)) 累加为四场景占比。无覆盖站只贡献全局时间规律和规模。按 500 米格、区和场景预聚合。
 5. 检查矩阵及样本条件，最多拟合一次。没有参数搜索、交叉验证、消融或留出实验。

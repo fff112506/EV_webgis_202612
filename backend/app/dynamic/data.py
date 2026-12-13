@@ -7,7 +7,6 @@ import pandas as pd
 from legacy.demand import coordinates, prepare
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
-from sqlalchemy import text
 
 SCENES = ("office", "commercial", "transport", "public")
 DAYS = ("weekday", "weekend")
@@ -17,73 +16,6 @@ GROUP_DISTANCE = 50
 MINIMUM = 100
 MIN_DAYS = 30
 GRID = 500
-
-# Aggregate on the server. Preserve counts for mutually exclusive rejection reasons.
-ORDERS = """
-WITH tagged AS (
- SELECT station_id, charge_beg_time::date AS day,
- extract(hour from charge_beg_time)::int AS hour,
- CASE WHEN station_id IS NULL THEN 'missing_id'
- WHEN charge_beg_time IS NULL THEN 'missing_time'
- WHEN trim(car_type::text) IN ('公交','公交车','公交汽车') OR
-      trim(car_purpose::text) IN ('公交','公交车','公交运营') THEN 'bus'
- WHEN trim(car_purpose::text) IN ('私家车','私家') THEN 'private'
- ELSE 'other' END AS tag
- FROM public.charging_order
-)
-SELECT station_id,day,hour,tag,count(*) AS n FROM tagged GROUP BY 1,2,3,4
-"""
-
-
-def read_base(db):
-    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-    db.execute(text("SET LOCAL TIME ZONE 'Asia/Shanghai'"))
-
-    def spatial(table, fields, lng, lat):
-        return (
-            db.execute(
-                text(f"""
-        WITH src AS MATERIALIZED (
-        SELECT id,district_id,{fields},{lng} AS longitude,{lat} AS latitude,
-        CASE WHEN {lng} BETWEEN 113 AND 116 AND {lat} BETWEEN 29 AND 32
-        THEN ST_Transform(ST_SetSRID(ST_MakePoint({lng},{lat}),4326),32650) END AS p
-        FROM public.{table})
-        SELECT id,district_id,{fields},longitude,latitude,ST_X(p) AS x,ST_Y(p) AS y FROM src ORDER BY id
-        """)
-            )
-            .mappings()
-            .all()
-        )
-
-    pois = spatial(
-        "charging_demand",
-        "poi_type,keyword,poi_name,district",
-        "lng_wgs84",
-        "lat_wgs84",
-    )
-    stations = spatial(
-        "charging_station", "station_type,internal_station", "wgs84_lng", "wgs84_lat"
-    )
-    return pois, stations
-
-
-def read_orders(db):
-    result = db.execute(text(ORDERS))
-    columns = list(result.keys())
-    chunks = []
-    while batch := result.fetchmany(50000):
-        chunk = pd.DataFrame.from_records(batch, columns=columns)
-        chunk["tag"] = chunk.tag.astype("category")
-        chunks.append(chunk)
-        if len(chunks) % 5 == 0:
-            print(f"[2/7] 已处理约 {len(chunks) * 50000} 行聚合记录", flush=True)
-    orders = (
-        pd.concat(chunks, ignore_index=True)
-        if chunks
-        else pd.DataFrame(columns=columns)
-    )
-    orders["day"] = pd.to_datetime(orders.day)
-    return orders
 
 
 def screen(orders, stations, excluded=()):

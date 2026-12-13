@@ -8,7 +8,7 @@ import pytest
 from app.api.demand import router
 from app.dynamic import model as fitter
 from app.dynamic import snapshot, train
-from app.dynamic.data import profiles, read_base, read_orders, screen, spatial_features
+from app.dynamic.data import profiles, screen, spatial_features
 from app.dynamic.train import build, save
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -138,24 +138,6 @@ def test_single_fit_and_api(tmp_path, monkeypatch):
     assert client.get(url + "/model").status_code == 503
 
 
-def test_read_only():
-    db = MagicMock()
-    db.execute.return_value.keys.return_value = [
-        "station_id",
-        "day",
-        "hour",
-        "tag",
-        "n",
-    ]
-    db.execute.return_value.fetchmany.return_value = []
-    read_base(db)
-    assert read_orders(db).empty
-    queries = [str(c.args[0]) for c in db.execute.call_args_list]
-    assert "READ ONLY" in queries[0]
-    assert len([q for q in queries if "charging_order" in q]) == 1
-    db.commit.assert_not_called()
-
-
 def test_mixed_decay_and_missing_scene():
     raw, sites, _ = fixture(2)
     raw[1]["x"] = 800
@@ -215,49 +197,6 @@ def test_no_pois():
         build([], sites, orders)
 
 
-@pytest.mark.parametrize("failure", ["base", "orders", "interrupt", "ok", "first"])
-def test_cli(tmp_path, monkeypatch, failure, capsys):
-    import json
-    import sys
-
-    from sqlalchemy.exc import OperationalError
-
-    monkeypatch.setattr(sys, "argv", ["train"])
-    path = tmp_path / "model.json"
-    monkeypatch.setattr(train, "PATH", path)
-    if failure != "first":
-        path.write_bytes(b"previous")
-    engine, session = MagicMock(), MagicMock()
-    monkeypatch.setattr(train, "create_engine", engine)
-    monkeypatch.setattr(train, "SessionLocal", session)
-    raw, sites, orders = fixture(8)
-    error = OperationalError("query", {}, Exception("sensitive"))
-    base = MagicMock(return_value=(raw, sites))
-    read = MagicMock(return_value=orders)
-    if failure == "base":
-        base.side_effect = error
-    if failure in ("orders", "first"):
-        read.side_effect = error
-    if failure == "interrupt":
-        read.side_effect = KeyboardInterrupt
-    monkeypatch.setattr(train.data, "read_base", base)
-    monkeypatch.setattr(train.data, "read_orders", read)
-    if failure in ("ok", "first"):
-        train.main()
-        report = json.loads((tmp_path / "build.json").read_text())
-        assert len(report["seconds"]) == 7
-        assert report["meta"]["model_type"] == ("M2" if failure == "ok" else "M0")
-        assert "[7/7]" in capsys.readouterr().out
-    else:
-        with pytest.raises(SystemExit) as exc:
-            train.main()
-        assert "sensitive" not in str(exc.value)
-        assert path.read_bytes() == b"previous"
-    assert engine.call_args.kwargs["connect_args"]["connect_timeout"] == 10
-    session.return_value.__exit__.assert_called_once()
-    engine.return_value.dispose.assert_called_once()
-
-
 def test_atomic_interrupt(monkeypatch, tmp_path):
     path = tmp_path / "model.json"
     path.write_bytes(b"previous")
@@ -266,25 +205,6 @@ def test_atomic_interrupt(monkeypatch, tmp_path):
         save(path, {"test": 1})
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_bytes() == b"previous"
-
-
-def test_aggregate_batch():
-    db = MagicMock()
-    db.execute.return_value.keys.return_value = [
-        "station_id",
-        "day",
-        "hour",
-        "tag",
-        "n",
-    ]
-    db.execute.return_value.fetchmany.side_effect = [
-        [(1, "2025-01-01", 4, "other", 8)],
-        [(2, "2025-02-01", 3, "bus", 1)],
-        [],
-    ]
-    orders = read_orders(db)
-    assert orders.n.sum() == 9
-    assert orders.day.dt.month.tolist() == [1, 2]
 
 
 def test_legacy_snapshot(tmp_path):
