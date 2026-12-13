@@ -1,0 +1,24 @@
+{
+  "folders": [
+    {
+      "name": "Wuhan EV Platform",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/.venv": true,
+      "**/node_modules": true,
+      "**/dist": true,
+      "**/__pycache__": true,
+      "**/.ruff_cache": true
+    },
+    "search.exclude": {
+      "**/.venv": true,
+      "**/node_modules": true,
+      "**/dist": true,
+      "**/__pycache__": true,
+      "**/.ruff_cache": true
+    }
+  }
+}
