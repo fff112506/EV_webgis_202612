@@ -11,7 +11,7 @@ import Map from 'ol/Map.js'
 import View from 'ol/View.js'
 import { createTiandituLayers } from '../../tianditu.js'
 import { createWuhanBoundaryLayer } from '../../wuhan-boundary.js'
-import TileLayer from 'ol/layer/Tile.js'
+import { createBaseOverlay } from '../base-layer.js'
 import VectorLayer from 'ol/layer/Vector.js'
 import VectorSource from 'ol/source/Vector.js'
 import Feature from 'ol/Feature.js'
@@ -19,7 +19,6 @@ import Point from 'ol/geom/Point.js'
 import { fromLonLat } from 'ol/proj.js'
 import { Style, Circle as CircleStyle, Fill, Stroke } from 'ol/style.js'
 import 'ol/ol.css'
-import TileWMS from 'ol/source/TileWMS.js'
 import Draw from 'ol/interaction/Draw.js'
 import GeoJSON from 'ol/format/GeoJSON.js'
 import { toLonLat } from 'ol/proj.js'
@@ -439,15 +438,7 @@ onMounted(() => {
   })
 
   for (const name of ['wh_district', 'cWH_road', 'WHwater', 'cWH_buildings', 'charging_poi']) {
-    const overlay = new TileLayer({
-      visible: ['wh_district', 'WHwater'].includes(name),
-      opacity: 0.85,
-      minZoom: name === 'cWH_buildings' ? 14 : undefined,
-      source: new TileWMS({
-        url: `/api/community/spatial/tiles/${name}`,
-        params: { LAYERS: `wuhan_ev:${name}` },
-      }),
-    })
+    const overlay = createBaseOverlay(name)
     overlays[name] = overlay
     map.getLayers().insertAt(map.getLayers().getLength() - 1, overlay)
   }
