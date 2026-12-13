@@ -272,7 +272,7 @@ code {
   }
 }
 
-/* Unified dark theme for embedded SuperMap analysis workspaces. */
+/* Unified dark theme for embedded GIS analysis workspaces. */
 :root {
   color: var(--workspace-text);
   background: var(--workspace-bg);

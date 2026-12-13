@@ -1,6 +1,7 @@
 """Integration checks for the merged route table and frontend deployment."""
 
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,8 +51,16 @@ class UnifiedAppTests(unittest.TestCase):
         )
 
     def test_built_frontends_and_api_404(self):
-        for url in ["/", "/analysis/", "/app.js", "/style.css"]:
-            self.assertEqual(self.client.get(url).status_code, 200, url)
+        self.assertEqual(self.client.get("/style.css").status_code, 200)
+        for url in ["/", "/analysis/"]:
+            page = self.client.get(url)
+            self.assertEqual(page.status_code, 200, url)
+            scripts = re.findall(r'<script[^>]*type="module"[^>]*src="(/assets/[^"]+\.js)"', page.text)
+            self.assertTrue(scripts, url)
+            for src in scripts:
+                script = self.client.get(src)
+                self.assertEqual(script.status_code, 200, src)
+                self.assertIn("javascript", script.headers["content-type"])
         self.assertIn("charging-module-frame", self.client.get("/").text)
         for url in ("/analysis/", "/analysis/index.html"):
             response = self.client.get(url)

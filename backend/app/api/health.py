@@ -9,7 +9,7 @@ router = APIRouter(
 @router.get("/health")
 async def health_check() -> dict:
     """
-    检查应用存活状态，不探测已退役的 SuperMap 服务。
+    只检查应用存活状态，不探测外部 GIS 服务。
     """
     return {
         "code": 0,
