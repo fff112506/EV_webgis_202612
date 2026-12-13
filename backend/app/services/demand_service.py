@@ -58,12 +58,13 @@ async def analyze_demand_hotspot(
     }
 
 
-def _get_demand_points(db: Session) -> List[Dict[str, Any]]:
+def read_demand_pois(db: Session):
     sql = text(
         f'''
         SELECT
             id,
             keyword,
+            poi_name,
             poi_type,
             district,
             lng_wgs84 AS longitude,
@@ -77,7 +78,11 @@ def _get_demand_points(db: Session) -> List[Dict[str, Any]]:
         '''
     )
 
-    rows = db.execute(sql).mappings().all()
+    return db.execute(sql).mappings().all()
+
+
+def _get_demand_points(db: Session) -> List[Dict[str, Any]]:
+    rows = read_demand_pois(db)
     return [
         {
             **dict(row),

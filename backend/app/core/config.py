@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     coverage_connector_speed_kmh: float = Field(default=5, gt=0)
     coverage_network_cache_seconds: float = Field(default=300, ge=0)
 
+    # 仅容忍同址坐标采集偏差，非服务半径或规划间距。
+    legacy_station_tolerance_m: float = Field(default=10, ge=0)
+    legacy_parking_priority_m: float = Field(default=100, ge=0)
+    legacy_poi_cache_seconds: float = Field(default=300, ge=0)
+
     request_timeout_seconds: float = 10.0
 
     # ==========================

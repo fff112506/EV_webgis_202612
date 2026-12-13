@@ -88,3 +88,12 @@ def get_charging_stations(
         }
         for row in rows
     ]
+
+
+def read_station_coordinates(db: Session):
+    """Use the daily order map's WGS84 fields, including stations without orders."""
+    return db.execute(text("""
+        SELECT wgs84_lng AS longitude, wgs84_lat AS latitude
+        FROM public.charging_station
+        WHERE wgs84_lng IS NOT NULL AND wgs84_lat IS NOT NULL
+    """)).mappings().all()
