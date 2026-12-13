@@ -357,19 +357,27 @@ function openChargingModule(view = 'hotspot') {
     const moduleUrl = new URL(CHARGING_FRONTEND_BASE);
 
     moduleUrl.searchParams.set('embed', '1');
-    moduleUrl.searchParams.set('view', view);
+    moduleUrl.searchParams.set('view', view === 'station-map' ? 'orders' : view);
+    document.getElementById('back-operations').hidden = view !== 'station-map';
     moduleUrl.searchParams.set('api', CHARGING_API_BASE);
     const tiandituKey = new URLSearchParams(window.location.search).get('tdt');
     if (tiandituKey) moduleUrl.searchParams.set('tdt', tiandituKey);
 
     const moduleTitles = {
-        'supply-demand': '城市供需概览',
+        'supply-demand': '城市充电供需平衡概览',
         community: '小区供需专题',
-        coverage: '区域充电服务覆盖分析',
-        hotspot: '城市充电需求热力分析',
-        orders: '订单空间分析',
-        'scheme-comparison': '智能选址方案多维分析'
+        coverage: '路网服务可达性',
+        hotspot: '需求时空分布',
+        orders: '需求时空分布',
+        simulation: '实施后需求模拟',
+        'station-map': '充电桩运营空间分布',
+        'scheme-comparison': '选址方案对比'
     };
+    const switcher = document.getElementById('demand-switch');
+    switcher.hidden = !['hotspot','orders'].includes(view);
+    switcher.querySelectorAll('button').forEach((button, i) => {
+        button.setAttribute('aria-pressed', String(view === ['orders','hotspot'][i]));
+    });
     title.textContent = moduleTitles[view] || '充电设施空间分析';
     const supplyEntry = document.getElementById('supply-demand-menu');
     if (view === 'supply-demand' || view === 'community') {
@@ -390,7 +398,7 @@ function openChargingModule(view = 'hotspot') {
     module.classList.add('is-active');
     module.setAttribute('aria-hidden', 'false');
 
-    if (frame.dataset.view !== view) {
+    if (frame.dataset.view !== view || ['simulation', 'scheme-comparison'].includes(view)) {
         frame.dataset.view = view;
         frame.src = moduleUrl.toString();
     } else {
@@ -1384,28 +1392,46 @@ function setDataInputStatus(message, isError = false) {
     status.classList.toggle('is-error', isError);
 }
 
+let stationRequest = 0;
 async function loadDataInputStations() {
-    setDataInputStatus('正在读取已保存的充电站...');
-    try {
-        const response = await fetch(`${INPUT_API_BASE}/stations`, { cache: 'no-store' });
+    const version = ++stationRequest;
+    setDataInputStatus('正在读取站点库和录入记录…');
+    async function read(url) {
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(30000) });
         const payload = await response.json();
-        if (!response.ok) throw new Error(payload.detail || '读取失败');
-        dataInputState.records = payload.data || [];
-        renderDataInputStations();
-        setDataInputStatus(`已连接数据仓库 · ${dataInputState.records.length} 个充电站`);
-    } catch (error) {
-        dataInputState.records = [];
-        renderDataInputStations();
-        setDataInputStatus(`数据读取失败：${error.message}`, true);
+        if (!response.ok || !Array.isArray(payload.data)) throw Error(payload.detail || '读取失败');
+        return payload.data;
     }
+    const [input, poi] = await Promise.allSettled([
+        read(`${INPUT_API_BASE}/stations`), read('/api/v1/charging-stations/home-map')
+    ]);
+    if (version !== stationRequest) return;
+    const saved = input.value || [];
+    const key = row => [row.district, row.name.trim()].join('/');
+    const keys = new Set(saved.map(key));
+    const existing = (poi.value || []).filter(row => !keys.has(key(row)))
+        .map(row => ({ ...row, readonly: true }));
+    dataInputState.records = [...saved, ...existing];
+    renderDataInputStations();
+    const errors = [input, poi].map((r,i) => r.reason ? ['录入表','站点库'][i] + '读取失败：' + r.reason.message : '').filter(Boolean);
+    setDataInputStatus(errors.join(' · ') || `站点库 ${existing.length} 条 · 手工及导入 ${saved.length} 条`, !!errors.length);
 }
 
 function renderDataInputStations() {
     const body = document.getElementById('data-input-table-body');
     const empty = document.getElementById('data-input-empty');
-    document.getElementById('data-input-count').textContent = dataInputState.records.length;
-    empty.hidden = dataInputState.records.length > 0;
-    body.innerHTML = dataInputState.records.map(record => {
+    const query = document.getElementById('station-filter').value.trim().toLowerCase();
+    const rows = dataInputState.records.filter(row =>
+        !query || [row.name, row.station_code, row.district].join(' ').toLowerCase().includes(query));
+    document.getElementById('data-input-count').textContent = rows.length;
+    empty.hidden = rows.length > 0;
+    empty.textContent = query ? '未找到匹配站点' : '暂无站点记录';
+    body.innerHTML = rows.map(record => {
+        if (record.readonly) return `<tr>
+            <td><span class="data-input-station-name" title="${escapeHtml(record.name)}">${escapeHtml(record.name)}</span>
+            <span class="data-input-station-code">${record.coordinates.map(n => Number(n).toFixed(5)).join(', ')}</span></td>
+            <td>${escapeHtml(record.district)}</td><td>未核实</td><td>—</td><td>—</td><td>—</td><td>站点库 · 只读</td>
+        </tr>`;
         const isOff = record.status === '停运';
         return `
             <tr>
@@ -1438,6 +1464,7 @@ function openDataInputModule() {
     const module = document.getElementById('data-input-module');
     module.classList.add('is-active');
     module.setAttribute('aria-hidden', 'false');
+    document.getElementById('station-filter').value = '';
     resetDataInputForm();
     loadDataInputStations();
 }
@@ -1585,6 +1612,7 @@ async function deleteDataInputStation(stationId) {
 document.getElementById('data-input-form').addEventListener('submit', saveDataInputStation);
 document.getElementById('data-input-reset').addEventListener('click', resetDataInputForm);
 document.getElementById('data-input-cancel-edit').addEventListener('click', resetDataInputForm);
+document.getElementById('station-filter').addEventListener('input', renderDataInputStations);
 document.getElementById('data-input-refresh').addEventListener('click', loadDataInputStations);
 document.getElementById('data-input-import-btn').addEventListener('click', importDataInputFile);
 document.getElementById('data-input-table-body').addEventListener('click', event => {
@@ -1672,33 +1700,41 @@ function renderStorageDetail(report) {
     renderStorageReports();
 }
 
+let detailVersion = 0;
 async function loadStorageReport(reportId) {
+    const version = ++detailVersion;
     const status = document.getElementById('storage-status');
     status.textContent = '正在读取报告详情...';
     try {
         const response = await fetch(`${API_BASE}/api/reports/${reportId}`, { cache: 'no-store' });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.detail || '报告读取失败');
+        if (version !== detailVersion) return;
         storageState.selectedReport = payload.data;
         renderStorageDetail(payload.data);
         status.textContent = `已打开“${payload.data.scenario_name}” · ${payload.data.results.length} 个推荐点位`;
     } catch (error) {
+        if (version !== detailVersion) return;
         status.textContent = `历史报告读取失败：${error.message}`;
         throw error;
     }
 }
 
 async function loadStorageReports() {
+    const version = ++detailVersion;
     const status = document.getElementById('storage-status');
     status.textContent = '正在读取历史选址报告...';
     try {
         const response = await fetch(`${API_BASE}/api/reports`, { cache: 'no-store' });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.detail || '报告列表读取失败');
+        if (version !== detailVersion) return;
         storageState.reports = payload.data || [];
         renderStorageReports();
         status.textContent = `已连接本地报告库 · ${storageState.reports.length} 份历史报告`;
+        if (storageState.reports.length) await loadStorageReport(storageState.reports[0].id).catch(() => {});
     } catch (error) {
+        if (version !== detailVersion) return;
         status.textContent = `历史报告读取失败：${error.message}`;
         storageState.reports = [];
         renderStorageReports();

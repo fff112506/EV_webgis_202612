@@ -1,15 +1,13 @@
 <script setup>
 import { ref } from 'vue'
 
-import CommunityProfile from './views/CommunityProfile.vue'
 import ChargingBalance from './views/ChargingBalance.vue'
 import SpatialDiagnosis from './views/SpatialDiagnosis.vue'
 
 defineProps({ embedded: Boolean })
 
-const activeView = ref('profile')
+const activeView = ref('balance')
 const views = [
-  { id: 'profile', label: '小区画像', component: CommunityProfile },
   { id: 'balance', label: '充电供需测算', component: ChargingBalance },
   { id: 'diagnosis', label: '时空供需诊断', component: SpatialDiagnosis },
 ]

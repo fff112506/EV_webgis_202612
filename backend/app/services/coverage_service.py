@@ -31,6 +31,22 @@ def _collection(geometry=None):
     }
 
 
+def covered_demand_points(db, geometry):
+    if not geometry:
+        return []
+    rows = db.execute(text("""
+        WITH zone AS MATERIALIZED (
+            SELECT ST_SetSRID(ST_MakeValid(ST_GeomFromGeoJSON(:geometry)), 4326) AS geom
+        )
+        SELECT d.lng_wgs84, d.lat_wgs84
+        FROM public.charging_demand d CROSS JOIN zone
+        WHERE d.lng_wgs84 BETWEEN ST_XMin(zone.geom) AND ST_XMax(zone.geom)
+          AND d.lat_wgs84 BETWEEN ST_YMin(zone.geom) AND ST_YMax(zone.geom)
+          AND ST_Covers(zone.geom, ST_SetSRID(ST_Point(d.lng_wgs84, d.lat_wgs84), 4326))
+    """), {"geometry": json.dumps(geometry)})
+    return [[float(x), float(y)] for x, y in rows]
+
+
 def analyze_coverage(db, request: CoverageAnalysisRequest) -> dict:
     stations = resolve_selected_stations(db, request.selection)
     ids = [station["id"] for station in stations]
@@ -85,6 +101,7 @@ def analyze_coverage(db, request: CoverageAnalysisRequest) -> dict:
     else:
         diagnostics["warnings"].append("所选行政区内没有可用充电站")
 
+    demand = covered_demand_points(db, geometry)
     selected = _collection()
     selected["features"] = [{
         "type": "Feature",
@@ -92,11 +109,16 @@ def analyze_coverage(db, request: CoverageAnalysisRequest) -> dict:
         "properties": {key: s.get(key) for key in ("id", "name", "district", "address")},
     } for s in stations]
     return {
-        "map_result": {"selected_stations": selected, "coverage": _collection(geometry)},
+        "map_result": {
+            "selected_stations": selected,
+            "coverage": _collection(geometry),
+            "demand_coordinates": demand,
+        },
         "sidebar_result": {
             "selection": request.selection.model_dump(),
             "analysis": analysis,
             "station_count": len(stations),
+            "demand_count": len(demand),
             "coverage_statistics": {"coverage_area_sq_km": round(area, 4)},
             "diagnostics": diagnostics,
         },

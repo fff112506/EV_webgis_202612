@@ -24,7 +24,7 @@ const districts = ref([])
 const selectionMode = ref('station')
 const selectedStationId = ref('')
 const selectedDistrict = ref('')
-const analysisType = ref('spatial_distance')
+const analysisType = ref('network_distance')
 const analysisValue = ref(1)
 const coverageResult = ref(null)
 const showCoverage = ref(true)
@@ -38,6 +38,15 @@ const format = new GeoJSON()
 let mapInstance = null
 let disposed = false
 
+const showDemand = ref(true)
+const demandSource = new VectorSource()
+const demandLayer = new VectorLayer({
+  source: demandSource,
+  style: new Style({image: new CircleStyle({
+    radius: 4, fill: new Fill({color:'#079669'}), stroke: new Stroke({color:'#fff',width:1}),
+  })}),
+})
+watch(showDemand, visible => demandLayer.setVisible(visible))
 const stationLayer = new VectorLayer({
   source: stationSource,
   style: new Style({ image: new CircleStyle({
@@ -66,7 +75,7 @@ function initMap() {
     layers: [
       ...createTiandituLayers(),
       createWuhanBoundaryLayer('EPSG:4326'),
-      coverageLayer, stationLayer, selectedLayer,
+      coverageLayer, demandLayer, stationLayer, selectedLayer,
     ],
     view: new View({ center: [114.3, 30.6], zoom: 10, projection: 'EPSG:4326' }),
   })
@@ -87,6 +96,7 @@ function stationFeature(station) {
 
 function clearResult() {
   coverageResult.value = null
+  demandSource.clear()
   coverageSource.clear()
   errorMessage.value = ''
 }
@@ -138,6 +148,7 @@ async function runAnalysis() {
     })
     if (disposed) return
     coverageResult.value = response.data
+    demandSource.addFeatures((response.data.map_result.demand_coordinates || []).map(point => new Feature(new Point(point))))
     coverageSource.addFeatures(readFeatures(response.data.map_result.coverage))
     selectedSource.clear()
     selectedSource.addFeatures(readFeatures(response.data.map_result.selected_stations))
@@ -204,8 +215,8 @@ onBeforeUnmount(() => {
 <template>
   <main class="map-page coverage-page">
     <section class="control-panel">
-      <h1>充电站服务圈</h1>
-      <p class="panel-tip">武汉市充电设施覆盖分析</p>
+      <h1>路网服务可达性</h1>
+      <p class="panel-tip">分析充电站服务范围内的需求点</p>
       <p v-if="loading" role="status">正在加载数据...</p>
       <div v-if="errorMessage" class="state-block error-text" role="alert">{{ errorMessage }}</div>
 
@@ -248,6 +259,7 @@ onBeforeUnmount(() => {
         <h2>分析结果</h2>
         <dl>
           <div><dt>充电站数量</dt><dd>{{ summary.station_count }}</dd></div>
+          <div><dt>范围内需求点</dt><dd>{{ summary.demand_count ?? '—' }} 个</dd></div>
           <div><dt>覆盖面积</dt><dd>{{ summary.coverage_statistics.coverage_area_sq_km }} km²</dd></div>
           <div v-if="summary.analysis.distance_meter !== undefined"><dt>服务距离</dt><dd>{{ summary.analysis.distance_meter }} m</dd></div>
           <div v-if="summary.analysis.time_minute !== undefined"><dt>服务时间</dt><dd>{{ summary.analysis.time_minute }} min</dd></div>
@@ -260,6 +272,7 @@ onBeforeUnmount(() => {
       </section>
       <fieldset class="coverage-legend">
         <legend>图层</legend>
+        <label><input v-model="showDemand" type="checkbox" /><i class="station-swatch" style="background:#079669"></i>范围内需求点</label>
         <label><input v-model="showCoverage" type="checkbox" /><i class="coverage-swatch"></i>覆盖范围</label>
         <label><input v-model="showStations" type="checkbox" /><i class="station-swatch"></i>充电站</label>
       </fieldset>

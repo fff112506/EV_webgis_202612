@@ -1717,3 +1717,12 @@ body { overflow: hidden; background: #000; }
         border-bottom-color: var(--workspace-line);
     }
 }
+
+#demand-switch button {background:transparent;color:inherit;border:1px solid #40717d;padding:5px 10px;border-radius:5px;cursor:pointer}
+#demand-switch button[aria-pressed=true] {background:#166c74;color:white}
+
+#back-operations, .operations-controls .storage-view-btn {width:auto;padding:0 12px;white-space:nowrap}
+#back-operations[hidden], #demand-switch[hidden] {display:none}
+
+#station-filter {width:clamp(120px,14vw,230px);border:1px solid var(--workspace-line);background:var(--workspace-bg);color:var(--workspace-text);border-radius:5px;padding:7px 9px}
+#dropdown-sense, #dropdown-supply-demand {min-width:240px}

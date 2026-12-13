@@ -248,7 +248,8 @@ function getLevel(value, breaks) {
 }
 
 // 小区点位动态样式
-function featureStyle(feature) {
+function featureStyle(feature, resolution) {
+  const boost = Math.max(0, Math.min(7, Math.round(1.4 * Math.log2(150 / resolution))))
  const config = currentConfig()
 
   const selected =
@@ -289,7 +290,7 @@ function featureStyle(feature) {
 
   return new Style({
     image: new CircleStyle({
-      radius: selected ? radius + 3 : radius,
+      radius: radius + boost + (selected ? 3 : 0),
 
       fill: new Fill({
         color

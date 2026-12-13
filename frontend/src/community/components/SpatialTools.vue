@@ -1,18 +1,14 @@
 <script setup>
 import {ref,watch,onBeforeUnmount} from 'vue'
 const props=defineProps({dayType:String})
-const emit=defineEmits(['toggle','start','clear','result'])
+const emit=defineEmits(['start','clear','result'])
 const mode=ref('buffer'), radius=ref(800), result=ref(null), error=ref(''), busy=ref(false), geometry=ref(null), expanded=ref(false)
-const layers=[['wh_district','行政区'],['cWH_road','道路'],['WHwater','水体'],['cWH_buildings','建筑'],['charging_poi','充电POI']]
-const active=ref(''), drawing=ref(false)
-const visibility=ref({wh_district:true,WHwater:true,cWH_road:false,cWH_buildings:false,charging_poi:false})
-const choices=[['layers','▱','图层管理'],['buffer','◎','缓冲分析'],['region','⬠','区域分析'],['coverage','▦','覆盖诊断']]
-function choose(id){if(id!=='layers' && mode.value!==id){clear();mode.value=id}active.value=id;expanded.value=false}
+const drawing=ref(false)
 let controller
 function clear(){drawing.value=false;controller?.abort();busy.value=false;result.value=null;geometry.value=null;error.value='';emit('clear')}
-function start(){clear();drawing.value=true;active.value='';expanded.value=false;emit('start',mode.value)}
+function start(){clear();drawing.value=true;expanded.value=false;emit('start',mode.value)}
 async function run(g){
- drawing.value=false;expanded.value=false;active.value='';geometry.value=g;controller?.abort();const c=controller=new AbortController();busy.value=true;error.value='';result.value=null
+ drawing.value=false;expanded.value=false;geometry.value=g;controller?.abort();const c=controller=new AbortController();busy.value=true;error.value='';result.value=null
  try{
  const r=await fetch('/api/community/spatial/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:mode.value,geometry:g,radius:radius.value,day_type:props.dayType}),signal:c.signal});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'参数错误');if(!c.signal.aborted){result.value=data;emit('result',data)}
  }catch(e){if(!c.signal.aborted)error.value=e.message}finally{if(!c.signal.aborted)busy.value=false}
@@ -24,14 +20,17 @@ defineExpose({run})
 </script>
 <template>
 <div class="tools">
- <div class="bar"><button class="launch" @click="expanded=!expanded;active=''" :aria-expanded="expanded">◈　空间分析 <span>{{expanded?'‹':'›'}}</span></button>
- <Transition><div v-if="expanded" class="ribbon"><button v-for="[id,icon,name] in choices" :key="id" @click="choose(id)"><b>{{icon}}</b>{{name}}</button><button @click="clear();expanded=false;active=''">× 清除</button></div></Transition></div>
- <div v-if="active==='layers'" class="panel"><header>基础图层 <button @click="active=''">×</button></header><label v-for="[id,name] in layers" :key="id" class="layer"><input type="checkbox" v-model="visibility[id]" @change="emit('toggle',id,visibility[id])">{{name}}<small v-if="id==='cWH_buildings'">放大后显示</small></label></div>
- <div v-else-if="active" class="panel"><header>{{choices.find(x=>x[0]===active)?.[2]}} <button @click="active=''">×</button></header><label>服务半径 <strong>{{radius}} m</strong><input class="range" type="range" v-model.number="radius" min="100" max="3000" step="100"></label><div class="actions"><button class="primary" @click="start">开始绘制</button><button :disabled="!geometry||busy" @click="run(geometry)">重新计算</button></div><small>选点或双击结束多边形。范围独立于属性筛选。</small></div>
+ <div class="bar"><button class="launch" @click="expanded=!expanded" :aria-expanded="expanded">◈　范围查询 <span>{{expanded?'‹':'›'}}</span></button>
+ </div>
+ <div v-if="expanded" class="panel"><header>查询范围 <button @click="expanded=false">×</button></header>
+ <div class="actions"><button v-for="[id,label] in [['buffer','圆形'],['region','多边形']]" :key="id" :class="{primary:mode===id}" @click="clear();mode=id">{{label}}</button></div>
+ <label>服务半径 <strong>{{radius}} m</strong><input class="range" type="range" v-model.number="radius" min="100" max="3000" step="100"></label><div class="actions"><button class="primary" @click="start">绘制查询范围</button><button :disabled="!geometry||busy" @click="run(geometry)">重新查询</button></div><small>{{mode==='buffer'?'点击地图选圆心，查询半径与服务半径相同。':'逐点绘制，双击结束。服务半径用于判断小区覆盖。'}}</small></div>
  <div v-if="drawing" class="notice">{{mode==='buffer'?'点击地图选择中心':'绘制多边形，双击结束'}} <button @click="clear">取消</button></div>
  <div v-if="busy||error" class="notice">{{busy?'正在进行空间计算…':error}}</div>
- <div v-if="result && !active && !expanded" class="result-card"><header>空间分析结果 <button @click="clear">×</button></header><div v-if="result" class="results"><strong>实时空间查询结果</strong><div>范围面积：{{Number(result.area_km2).toFixed(2)}} km²</div><div>设施位置：{{result.facility_count}} 处</div><div>小区：{{result.community_count}}（有效 {{result.valid_count}}）</div><div>覆盖率：{{result.valid_count?(100*result.covered_count/result.valid_count).toFixed(2)+'%':'无有效数据'}}</div><div>未覆盖：{{result.uncovered_count}} 个</div><div v-for="[k,n] in [['total_demand','总需求'],['home_supply','居住地承担'],['work_served','工作地承担'],['public_demand','公共剩余需求'],['uncovered_demand','未覆盖公共需求']]" :key="k">{{n}}：{{result[k]==null?'无数据':Number(result[k]).toFixed(2)}} kWh/日</div><small>绿：覆盖；红：未覆盖；灰：无数据；蓝：设施。直线距离覆盖不代表容量满足。</small></div>
-<div class="actions"><button @click="active=mode">调整参数</button><button @click="clear">清除结果</button></div></div>
+ <div v-if="result && !expanded" class="result-card"><header>范围查询结果 <button @click="clear">×</button></header><div v-if="result" class="results"><strong>实时空间查询结果</strong><div>范围面积：{{Number(result.area_km2).toFixed(2)}} km²</div><div>设施位置：{{result.facility_count}} 处</div><div>小区：{{result.community_count}}（有效 {{result.valid_count}}）</div><div>覆盖率：{{result.valid_count?(100*result.covered_count/result.valid_count).toFixed(2)+'%':'无有效数据'}}</div><div>未覆盖：{{result.uncovered_count}} 个</div><div v-for="[k,n] in [['total_demand','总需求'],['home_supply','居住地承担'],['work_served','工作地承担'],['public_demand','公共剩余需求'],['uncovered_demand','未覆盖公共需求']]" :key="k">{{n}}：{{result[k]==null?'无数据':Number(result[k]).toFixed(2)}} kWh/日</div><details v-if="result.community_count"><summary>范围内小区（{{result.community_count}}）</summary>
+ <div v-for="(point,i) in result.features.features" :key="i">{{point.properties.name}} · {{point.properties.covered===null?'无数据':point.properties.covered?'已覆盖':'未覆盖'}}</div>
+ </details><small>绿：覆盖；红：未覆盖；灰：无数据；蓝：设施。直线距离覆盖不代表容量满足。</small></div>
+<div class="actions"><button @click="expanded=true">调整参数</button><button @click="clear">清除结果</button></div></div>
 </div>
 </template>
 <style scoped>

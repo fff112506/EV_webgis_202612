@@ -53,10 +53,18 @@ const activityRadiusKm = computed({
 const labels={water:'水域 · 不参与评价',missing_demand:'数据不足',zero_demand:'零公共充电需求',no_supply:'无可达供给',insufficient:'供给不足',sufficient:'供给充足',low_sufficient:'低需求 · 供给充足',low_insufficient:'低需求 · 服务薄弱',high_sufficient:'高需求 · 供给充足',high_insufficient:'高需求 · 供给不足',high_no_supply:'高需求 · 无可达供给'}
 const networkLabels={no_supply:'覆盖盲区',insufficient:'站点容量不足',sufficient:'情景下已满足',missing_network:'路网接入不足',missing_demand:'需求数据不足',zero_demand:'零估算需求',water:'水域 · 不参与评价'}
 const colors={missing_network:'#e4e7e2',water:'#bedde1',missing_demand:'#ccd1ce',zero_demand:'#e1e6e2',no_supply:'#d96f52',insufficient:'#efbe67',sufficient:'#83bda5',low_sufficient:'#c3daca',low_insufficient:'#f6e8b8',high_sufficient:'#83bda5',high_insufficient:'#e79565',high_no_supply:'#ce5946'}
+import { groupAreas } from '../areaDemand.js'
+const areas = computed(() => result.value?.network ? groupAreas(result.value).areas : [])
+function focusArea(area) {
+  const ids = new Set(area.cells.map(cell => cell.id))
+  selected.value = null
+  selectionSource.clear()
+  selectionSource.addFeatures(source.getFeatures().filter(f => ids.has(f.get('id'))).map(f => f.clone()))
+  if (selectionSource.getFeatures().length) map.getView().fit(selectionSource.getExtent(), {duration:350,padding:[40,40,40,40],maxZoom:15})
+}
 const metrics = computed(() => [
   { key: 'status', label: '供需分级' },
   ...(result.value?.network ? [{ key: 'station_load', label: '站点负荷' }] : []),
-  { key: 'demand', label: '综合充电需求' },
 ])
 const tabs=[{key:'insights',label:'分析洞察'},{key:'overview',label:'统计概览'},{key:'evidence',label:'数据依据'},{key:'layers',label:'图层'}]
 const [basemap, mapLabels] = createTiandituLayers()
@@ -515,7 +523,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
   </nav>
   <div class="sd-body">
     <header class="sd-header">
-      <h1 v-if="!embedded">城市充电供需分析</h1>
+      <h1 v-if="!embedded">城市充电供需平衡概览</h1>
       <nav v-if="result" class="sd-map-views" aria-label="地图视图">
         <button v-for="m in metrics"
           :key="m.key" type="button" :aria-pressed="metric===m.key" @click="selectMetric(m.key)">{{m.label}}</button>
@@ -532,7 +540,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
       {{analysisStageLabel}}，当前可继续查看上次结果。
     </div>
     <div class="sd-content" :class="{'sd-map-only':!sidebarOpen}">
-      <section class="sd-map-panel" aria-label="供需分析地图"><div ref="container" class="sd-map"></div><div class="sd-map-title"><i class="sd-live"></i>{{regionName}}<span></span>{{result?.parameters.grid_size||form.grid_size}}m 规则网格</div><details class="sd-legend" open><summary>{{metric==='status'?'供需分级':metric==='station_load'?'站点负荷':'综合充电需求 · 次/天'}}</summary><template v-if="metric==='status'"><template v-if="result?.network">
+      <section class="sd-map-panel" aria-label="供需分析地图"><div ref="container" class="sd-map"></div><div class="sd-map-title"><i class="sd-live"></i>{{regionName}}<span></span>{{result?.parameters.grid_size||form.grid_size}}m 规则网格</div><details class="sd-legend" open><summary>{{metric==='status'?'供需分级':'站点负荷'}}</summary><template v-if="metric==='status'"><template v-if="result?.network">
           <div v-for="level in balanceLegend" :key="level.label"><i :style="{background:level.color}"></i>{{level.label}}<span>{{level.count}} 格</span></div>
           <div><i :style="roadHatch.swatch"></i>路网接入不足</div>
           <div class="sd-note">容量缺口颜色随满足率由橙到黄</div>
@@ -541,7 +549,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
           <div class="sd-note">颜色表示情景容量占用率</div>
           <div v-for="(level, key) in stationLoadLevels" :key="key"><i class="sd-load-dot" :class="{hollow:key==='zero'||key==='unavailable'}" :style="{color:level.color}"></i>{{level.label}}<span>{{number(stationLoads.byLevel[key] || 0)}} 站</span></div>
           <div class="sd-note">点越大，分配次数越多</div>
-        </template><template v-else><div class="sd-gradient"></div><div>0<span>{{number(maxValue,1)}}</span></div><div><i style="background:#ccd1ce"></i>数据不足</div></template></details><button class="sd-fit" title="定位分析范围" @click="resetView"><Icon name="target"/></button><div class="sd-map-footer"><span>WGS84 · EPSG:4326</span></div>
+        </template></details><button class="sd-fit" title="定位分析范围" @click="resetView"><Icon name="target"/></button><div class="sd-map-footer"><span>WGS84 · EPSG:4326</span></div>
         <div v-if="busy && !result" class="sd-loading" role="status">
           <span class="sd-spin"><Icon name="target" :size="26"/></span>
           <strong>{{analysisStageLabel}}</strong>
@@ -654,6 +662,16 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
             </button>
             <p v-if="!stationLoads.top.length" class="sd-note">当前情景下没有站点获分配。</p>
           </section>
+          <section v-if="metric==='status' && areas.length" class="sd-section">
+            <h2>片区供需 · 按缺口排序</h2>
+            <p class="sd-note">约 3 km 见方，按可评估网格汇总。点击片区定位，单位为次/天。</p>
+            <div class="area-list">
+              <div><span>片区编号</span><span>需求</span><span>已满足</span><span>缺口</span></div>
+              <button v-for="a in areas" :key="a.id" @click="focusArea(a)">
+                <span>{{a.id}}</span><span>{{number(a.demand,1)}}</span><span>{{number(a.demand-a.gap,1)}}</span><span>{{number(a.gap,1)}}</span>
+              </button>
+            </div>
+          </section>
           <section v-if="metric==='status' && result?.network" class="sd-section sd-network-screen">
             <h2>服务缺口与待核查网格</h2>
             <div v-for="group in screeningGroups" :key="group.status" class="sd-network-group">
@@ -761,4 +779,12 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
   .sd-actions button{padding-inline:7px}
   .sd-map-views button{padding-inline:7px}
 }
+</style>
+
+<style scoped>
+.area-list{max-height:200px;overflow:auto}
+.area-list>*{display:grid;grid-template-columns:1.3fr repeat(3,1fr);text-align:right;width:100%;font-size:12px;padding:7px 3px;color:inherit;background:transparent;border:0;border-bottom:1px solid var(--line)}
+.area-list>div{position:sticky;top:0;background:var(--workspace-surface)}
+.area-list button:hover{cursor:pointer;background:var(--workspace-accent-soft)}
+.area-list span:first-child{text-align:left}
 </style>

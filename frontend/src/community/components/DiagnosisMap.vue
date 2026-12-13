@@ -79,7 +79,7 @@ let draw, analysisSource, analysisLayer
 const overlays = {}
 const tools = ref(null)
 const format = new GeoJSON()
-function toggleLayer(name, visible) { overlays[name]?.setVisible(visible) }
+
 function clearAnalysis() { if(draw) map?.removeInteraction(draw); draw=null; analysisSource?.clear() }
 function startAnalysis(mode) {
   clearAnalysis()
@@ -298,7 +298,8 @@ const rows = computed(() => {
 
 const styles = new globalThis.Map()
 
-function styleFeature(feature) {
+function styleFeature(feature, resolution) {
+  const boost = Math.max(0, Math.min(7, Math.round(1.4 * Math.log2(150 / resolution))))
   const row = feature.get('row')
   const c = config.value
   const v = row[c.field || props.activeLayer]
@@ -319,11 +320,7 @@ function styleFeature(feature) {
     String(row.community_id) === String(props.selectedId)
   )
 
-  const radius = selected
-    ? 9
-    : kind.value === 'workplace'
-      ? 3
-      : 4
+  const radius = boost + (selected ? 9 : kind.value === 'workplace' ? 3 : 4)
 
   const key = `${color}/${radius}/${selected}`
 
@@ -506,7 +503,7 @@ defineExpose({
 
     <!-- 地图容器 -->
     <div ref="target" class="map-target"></div>
-    <SpatialTools ref="tools" :day-type="dayType" @toggle="toggleLayer" @start="startAnalysis" @clear="clearAnalysis" @result="showResult" />
+    <SpatialTools ref="tools" :day-type="dayType" @start="startAnalysis" @clear="clearAnalysis" @result="showResult" />
 
     <!-- 当前图层标题 -->
     <div class="map-heading">

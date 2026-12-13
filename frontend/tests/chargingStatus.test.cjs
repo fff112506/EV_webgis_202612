@@ -3,23 +3,24 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const code = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
+const code = fs.readFileSync(path.join(__dirname, '../src/portal.js'), 'utf8');
 const start = code.indexOf('let chargingStatusCheckId = 0;');
 const end = code.indexOf('function closeChargingModule()', start);
 
 test('the main website opens supply-demand analysis in its existing frame', () => {
     const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
-    assert.match(html, /id="supply-demand-menu"[^>]+href="\/analysis\/\?view=supply-demand"/);
+    assert.match(html, /data-supply-view="supply-demand"/);
+    assert.match(html, /href="\/analysis\/\?view=supply-demand"/);
     const elements = new Map();
     const getElementById = id => {
         if (!elements.has(id)) elements.set(id, {
-            dataset: {}, style: {}, classList: new Set(),
+            querySelectorAll: () => [], dataset: {}, style: {}, classList: new Set(),
             setAttribute(name, value) { this[name] = value; },
         });
         return elements.get(id);
     };
     const context = vm.createContext({
-        URL,
+        URL, URLSearchParams, window: { location: { search: "" } }, mapTooltip: {setPosition() {}},
         CHARGING_FRONTEND_BASE: 'http://localhost:8000/analysis/',
         CHARGING_API_BASE: 'http://localhost:8000',
         closeSpatiotemporalModule() {}, closeOperationsModule() {},

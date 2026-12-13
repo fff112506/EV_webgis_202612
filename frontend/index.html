@@ -63,12 +63,11 @@
             <div class="dropdown">
                 <button class="menu-btn dropbtn" onclick="toggleDropdown('dropdown-data')">
                     <svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-database"></use></svg>
-                    <span class="menu-label">时空数据管理与多维可视</span><span class="menu-caret" aria-hidden="true">▼</span>
+                    <span class="menu-label">充电数据管理</span><span class="menu-caret" aria-hidden="true">▼</span>
                 </button>
                 <div id="dropdown-data" class="dropdown-content">
                     <a href="#" onclick="openDataInputModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-upload"></use></svg><span>数据输入管理</span></a>
                     <a id="data-storage-menu" href="#" onclick="openStorageModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-database"></use></svg><span>数据存储管理</span></a>
-                    <a href="#" onclick="showHome(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-home"></use></svg><span>返回首页</span></a>
                 </div>
             </div>
             <div class="dropdown">
@@ -77,11 +76,10 @@
                     <span class="menu-label">充电服务时空智能感知分析</span><span class="menu-caret" aria-hidden="true">▼</span>
                 </button>
                 <div id="dropdown-sense" class="dropdown-content">
-                    <a href="#" onclick="openChargingModule('hotspot'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>需求热力分布</span></a>
-                    <a href="#" onclick="openSpatiotemporalModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>时空演化推演</span></a>
-                    <a href="#" onclick="openChargingModule('coverage'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>服务圈与盲区</span></a>
-                    <a href="/analysis/?view=orders" onclick="if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { openChargingModule('orders'); return false; }"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>订单空间分析</span></a>
-                    <a href="#" onclick="openOperationsModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-activity"></use></svg><span>充电桩运营态势分析</span></a>
+                    <a href="#" onclick="openChargingModule('orders'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>需求时空分布</span></a>
+                    <a href="#" onclick="openSpatiotemporalModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>充电桩运营时间趋势</span></a>
+                    <a href="#" onclick="openChargingModule('coverage'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>路网服务可达性</span></a>
+                    <a href="#" onclick="openOperationsModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-activity"></use></svg><span>充电桩运营空间与效能</span></a>
                 </div>
             </div>
             <div class="dropdown">
@@ -90,12 +88,21 @@
                     <span class="menu-label">充电供需平衡</span><span class="menu-caret" aria-hidden="true">▼</span>
                 </button>
                 <div id="dropdown-supply-demand" class="dropdown-content">
-                    <a href="/analysis/?view=supply-demand" data-supply-view="supply-demand" onclick="return openSupplyDemandView(event)"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>城市供需概览</span></a>
+                    <a href="/analysis/?view=supply-demand" data-supply-view="supply-demand" onclick="return openSupplyDemandView(event)"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>城市充电供需平衡概览</span></a>
                     <a href="/analysis/?view=community" data-supply-view="community" onclick="return openSupplyDemandView(event)"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-home"></use></svg><span>小区供需专题</span></a>
                 </div>
             </div>
-            <button class="menu-btn" onclick="openSelectionSidebar()"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-pin"></use></svg><span class="menu-label">充电设施优化推演</span></button>
-            <button class="menu-btn" onclick="openChargingModule('scheme-comparison')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-layers"></use></svg><span class="menu-label">智能选址方案多维分析</span></button>
+            <div class="dropdown">
+                <button class="menu-btn dropbtn" onclick="toggleDropdown('dropdown-planning')">
+                    <svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-pin"></use></svg>
+                    <span class="menu-label">智能选址与方案对比</span><span class="menu-caret">▼</span>
+                </button>
+                <div id="dropdown-planning" class="dropdown-content">
+                    <a href="#" onclick="openSelectionSidebar(); return false;">充电设施选址</a>
+                    <a href="#" onclick="openChargingModule('scheme-comparison'); return false;">选址方案对比</a>
+                    <a href="#" onclick="openChargingModule('simulation'); return false;">实施后需求模拟</a>
+                </div>
+            </div>
         </div>
         <div class="user-info">👤 规划管理员</div>
     </header>
@@ -140,8 +147,13 @@
     <section id="charging-module" class="charging-module" aria-hidden="true">
         <header class="charging-module-bar">
             <div>
-                <strong id="charging-module-title">城市充电需求热力分析</strong>
-                <span id="charging-module-status" class="charging-module-status">正在连接分析服务...</span>
+                <strong id="charging-module-title">需求时空分布</strong>
+                <button hidden id="back-operations" class="storage-view-btn" onclick="openOperationsModule()">返回运营效能</button>
+                <span id="demand-switch"  hidden>
+                    <button onclick="openChargingModule('orders')">每日订单分布</button>
+                    <button onclick="openChargingModule('hotspot')">需求点热力</button>
+                </span>
+                <span id="charging-module-status"  class="charging-module-status">正在连接分析服务...</span>
             </div>
             <button class="charging-module-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
         </header>
@@ -157,7 +169,7 @@
         <header class="temporal-header">
             <div class="temporal-heading">
                 <span class="temporal-kicker">CHARGING DEMAND / 31 MONTHS</span>
-                <h1>时空演化推演</h1>
+                <h1>充电桩运营时间趋势</h1>
                 <span id="temporal-data-status" class="temporal-data-status">正在读取聚合数据...</span>
             </div>
             <button class="temporal-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
@@ -294,10 +306,11 @@
         <header class="operations-header">
             <div class="operations-heading">
                 <span class="operations-kicker">OPERATIONS / ORDER INTELLIGENCE</span>
-                <h1>充电桩运营态势分析</h1>
+                <h1>充电桩运营空间与效能</h1>
                 <span id="operations-data-status" class="operations-data-status">正在读取订单数据...</span>
             </div>
             <div class="operations-controls">
+                <button type="button" class="storage-view-btn" onclick="openChargingModule('station-map')">站点订单地图</button>
                 <label>时间跨度
                     <select id="operations-period" class="operations-select">
                         <option value="all">全周期</option>
@@ -378,7 +391,7 @@
                 <h1>充电设施数据输入管理</h1>
                 <span id="data-input-status" class="data-input-status">录入充电站及充电桩基础信息</span>
             </div>
-            <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">&times;</button>
+            <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()" style="width:auto;padding:0 12px;font-size:14px">返回首页</button>
         </header>
         <div class="data-input-layout">
             <aside class="data-input-form-panel">
@@ -432,11 +445,12 @@
             <section class="data-input-list-panel">
                 <div class="data-input-section-heading">
                     <div>
-                        <span class="data-input-eyebrow">SAVED STATIONS</span>
-                        <h2>已录入充电站</h2>
+                        <span class="data-input-eyebrow">STATION DIRECTORY</span>
+                        <h2>充电站名录</h2>
                     </div>
                     <div class="data-input-list-actions">
-                        <strong id="data-input-count">0</strong>
+                        <input type="search" id="station-filter" aria-label="检索站点或行政区" placeholder="站名、编号或行政区">
+                        <strong id="data-input-count">…</strong>
                         <button id="data-input-refresh" class="data-input-icon-btn data-input-icon-btn-light" type="button" title="刷新列表" aria-label="刷新列表">&#8635;</button>
                     </div>
                 </div>
@@ -445,7 +459,7 @@
                         <thead><tr><th>站点</th><th>行政区</th><th>状态</th><th>充电桩</th><th>总功率</th><th>更新时间</th><th>操作</th></tr></thead>
                         <tbody id="data-input-table-body"></tbody>
                     </table>
-                    <div id="data-input-empty" class="data-input-empty">暂无录入数据</div>
+                    <div id="data-input-empty" class="data-input-empty" hidden>暂无站点记录</div>
                 </div>
             </section>
         </div>
@@ -460,7 +474,7 @@
             </div>
             <div class="storage-header-actions">
                 <button id="storage-refresh" class="storage-icon-btn" type="button" title="刷新报告" aria-label="刷新报告">&#8635;</button>
-                <button class="storage-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">&times;</button>
+                <button class="storage-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()" style="width:auto;padding:0 12px;font-size:14px">返回首页</button>
             </div>
         </header>
         <div class="storage-layout">
@@ -535,7 +549,7 @@
     <aside id="selection-sidebar" class="selection-sidebar" aria-hidden="true">
         <div class="selection-sidebar-header">
             <div>
-                <h2>充电设施优化推演</h2>
+                <h2>充电设施选址</h2>
             </div>
             <div class="scheme-guide-header-actions">
                 <button id="scheme-guide-reset" class="selection-sidebar-close scheme-guide-reset" type="button" title="重新开始" aria-label="重新开始">&#8635;</button>
@@ -600,10 +614,10 @@
                 <h3>需求与缺口研判</h3>
                 <p class="scheme-guide-intro">按需查看已有分析，访问状态会保留在当前方案草稿中。</p>
                 <div class="scheme-guide-action-list scheme-guide-analysis-list">
-                    <button type="button" data-guide-analysis="hotspot"><span><b>需求热力分布</b><small>识别充电需求集中区域</small></span><em>查看</em></button>
-                    <button type="button" data-guide-analysis="temporal"><span><b>时空演化推演</b><small>判断需求变化趋势与峰值</small></span><em>查看</em></button>
-                    <button type="button" data-guide-analysis="coverage"><span><b>服务圈与盲区</b><small>定位现有服务覆盖缺口</small></span><em>查看</em></button>
-                    <button type="button" data-guide-analysis="operations"><span><b>运营态势分析</b><small>核查存量设施运行状态</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="hotspot"><span><b>需求时空分布</b><small>识别充电需求集中区域</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="temporal"><span><b>充电桩运营时间趋势</b><small>判断需求变化趋势与峰值</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="coverage"><span><b>路网服务可达性</b><small>定位现有服务覆盖缺口</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="operations"><span><b>充电桩运营空间与效能</b><small>核查存量设施运行状态</small></span><em>查看</em></button>
                 </div>
                 <div class="scheme-guide-field scheme-guide-analysis-note">
                     <label for="scheme_analysis_note">研判结论</label>
