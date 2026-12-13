@@ -599,7 +599,7 @@
                 <h3>数据准备</h3>
                 <p class="scheme-guide-intro">确认当前数据底座，必要时进入数据管理补充或核对记录。</p>
                 <div class="scheme-guide-status-list">
-                    <div><span>空间候选数据</span><strong>POI 数据已接入</strong></div>
+                    <div><span>空间候选数据</span><strong>需求 POI 按需加载</strong></div>
                     <div><span>运营分析数据</span><strong>站点与订单数据已接入</strong></div>
                     <div><span>方案存储</span><strong>历史报告库可用</strong></div>
                 </div>
@@ -638,7 +638,7 @@
             </select>
 
             <div id="panel-poi" class="mode-tip">
-                <p>从武汉市设施数据自动生成候选点。优先采用已标注的停车场，商超、办公及公共设施作为待核查备选。</p>
+                <p>从武汉市设施数据自动生成候选点。优先采用公共停车场，混合模式补充商业、办公及公共设施。所有点位均需核查建设条件。</p>
                 <label><input id="poi_include_facilities" type="checkbox" checked> 纳入商超、办公及公共设施参考点</label>
                 <button id="preview-poi-candidates" class="submit-btn" type="button">生成并预览候选点</button>
                 <p id="poi-candidate-status" role="status"></p>

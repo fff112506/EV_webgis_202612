@@ -2111,7 +2111,7 @@ const algoShortNameMap = {
 };
 const poiCategoryNameMap = {
     residential: '居住', commercial: '商业', office: '办公', transport: '交通',
-    education: '教育', healthcare: '医疗', parking: '停车', fuel: '能源补给', other: '其他'
+    education: '教育', healthcare: '医疗', public_service: '公共服务', sports: '体育休闲', parking: '停车', fuel: '能源补给', other: '其他'
 };
 const resultMarkerCache = new Map();
 
@@ -2311,18 +2311,23 @@ function resultMarker(lat, lng, color, label, consensus = false) {
     }));
 }
 
-function renderPoiCoverageList(coveragePoi) {
+function renderPoiCoverageList(coveragePoi, weight) {
     const container = document.getElementById('result-site-poi-list');
     if (!container) return;
     const entries = Object.entries(coveragePoi || {}).filter(([, count]) => Number(count) > 0)
         .sort((a, b) => Number(b[1]) - Number(a[1]));
     if (!entries.length) {
-        container.innerHTML = '<span class="result-site-poi-empty">该历史结果暂无覆盖 POI 明细</span>';
+        container.textContent = weight === 0 ? '服务圈内无需求 POI' : '该历史结果暂无覆盖 POI 明细';
         return;
     }
     container.innerHTML = entries.map(([category, count]) => (
         `<div class="result-site-poi-row"><span>${escapeHtml(poiCategoryNameMap[category] || category)}</span><strong>${Number(count).toLocaleString('zh-CN')}</strong></div>`
     )).join('');
+    if (Number.isFinite(weight)) {
+        const note = document.createElement('small');
+        note.textContent = `潜在需求权重合计 ${weight}（启发式估计，不代表订单量或电量）`;
+        container.appendChild(note);
+    }
 }
 
 function selectResultSite(index, options = {}) {
@@ -2358,7 +2363,7 @@ function selectResultSite(index, options = {}) {
         document.getElementById('result-site-poi-total').textContent = item.coverage_poi_total != null && Number.isFinite(Number(item.coverage_poi_total))
             ? Number(item.coverage_poi_total).toLocaleString('zh-CN')
             : '--';
-        renderPoiCoverageList(item.coverage_poi);
+        renderPoiCoverageList(item.coverage_poi, item.coverage_poi_weight);
     }
     document.querySelector(`#result-tbody tr[data-result-index="${index}"]`)?.classList.add('is-selected');
     if (showResultCoverage && radius && Number.isFinite(lat) && Number.isFinite(lng)) {
@@ -2508,6 +2513,7 @@ document.getElementById('calcBtn').addEventListener('click', async () => {
         if (res.data && res.data.length > 0) {
             currentParameters = {
                 ...payload,
+                coverage_basis: res.data[0].coverage_basis,
                 scheme_name: guideForm.scheme_name,
                 scheme_region: guideForm.scheme_region,
                 scheme_period: guideForm.scheme_period,
