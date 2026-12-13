@@ -1,4 +1,5 @@
 import 'ol/ol.css';
+import { createStationMap } from './station-map.js';
 import Feature from 'ol/Feature.js';
 import OlMap from 'ol/Map.js';
 import Overlay from 'ol/Overlay.js';
@@ -1392,12 +1393,15 @@ function setDataInputStatus(message, isError = false) {
     status.classList.toggle('is-error', isError);
 }
 
-let stationRequest = 0;
+let stationMap;
+let stationRequest;
 async function loadDataInputStations() {
-    const version = ++stationRequest;
+    stationRequest?.abort();
+    const request = stationRequest = new AbortController();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30000)]);
     setDataInputStatus('正在读取站点库和录入记录…');
     async function read(url) {
-        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(30000) });
+        const response = await fetch(url, { cache: 'no-store', signal });
         const payload = await response.json();
         if (!response.ok || !Array.isArray(payload.data)) throw Error(payload.detail || '读取失败');
         return payload.data;
@@ -1405,16 +1409,17 @@ async function loadDataInputStations() {
     const [input, poi] = await Promise.allSettled([
         read(`${INPUT_API_BASE}/stations`), read('/api/v1/charging-stations/home-map')
     ]);
-    if (version !== stationRequest) return;
+    if (request.signal.aborted) return false;
+    stationRequest = null;
     const saved = input.value || [];
-    const key = row => [row.district, row.name.trim()].join('/');
-    const keys = new Set(saved.map(key));
-    const existing = (poi.value || []).filter(row => !keys.has(key(row)))
-        .map(row => ({ ...row, readonly: true }));
+    // A matching name and district need not mean the same physical site.
+    const existing = (poi.value || []).map(row => ({ ...row, readonly: true }));
     dataInputState.records = [...saved, ...existing];
     renderDataInputStations();
     const errors = [input, poi].map((r,i) => r.reason ? ['录入表','站点库'][i] + '读取失败：' + r.reason.message : '').filter(Boolean);
+    stationMap?.update(errors.length > 0);
     setDataInputStatus(errors.join(' · ') || `站点库 ${existing.length} 条 · 手工及导入 ${saved.length} 条`, !!errors.length);
+    return !errors.length;
 }
 
 function renderDataInputStations() {
@@ -1429,7 +1434,7 @@ function renderDataInputStations() {
     body.innerHTML = rows.map(record => {
         if (record.readonly) return `<tr>
             <td><span class="data-input-station-name" title="${escapeHtml(record.name)}">${escapeHtml(record.name)}</span>
-            <span class="data-input-station-code">${record.coordinates.map(n => Number(n).toFixed(5)).join(', ')}</span></td>
+            <span class="data-input-station-code">${record.coordinates?.map(n => Number(n).toFixed(5)).join(', ') || '缺少坐标'}</span></td>
             <td>${escapeHtml(record.district)}</td><td>未核实</td><td>—</td><td>—</td><td>—</td><td>站点库 · 只读</td>
         </tr>`;
         const isOff = record.status === '停运';
@@ -1464,6 +1469,9 @@ function openDataInputModule() {
     const module = document.getElementById('data-input-module');
     module.classList.add('is-active');
     module.setAttribute('aria-hidden', 'false');
+    stationMap?.dispose();
+    dataInputState.records = [];
+    stationMap = createStationMap(dataInputState);
     document.getElementById('station-filter').value = '';
     resetDataInputForm();
     loadDataInputStations();
@@ -1472,6 +1480,10 @@ function openDataInputModule() {
 function closeDataInputModule() {
     const module = document.getElementById('data-input-module');
     if (!module) return;
+    stationRequest?.abort();
+    stationRequest = null;
+    stationMap?.dispose();
+    stationMap = null;
     module.classList.remove('is-active');
     module.setAttribute('aria-hidden', 'true');
 }
@@ -1479,6 +1491,7 @@ function closeDataInputModule() {
 function resetDataInputForm() {
     dataInputState.editingId = null;
     document.getElementById('data-input-form').reset();
+    stationMap?.reset();
     document.getElementById('input-ac-count').value = '0';
     document.getElementById('input-dc-count').value = '0';
     document.getElementById('input-total-power').value = '0';
@@ -1512,6 +1525,7 @@ function fillDataInputForm(record) {
     document.getElementById('data-input-form-title').textContent = '编辑充电站';
     document.getElementById('data-input-submit').textContent = '保存修改';
     document.getElementById('data-input-cancel-edit').hidden = false;
+    stationMap?.edit();
     document.getElementById('input-station-code').focus();
 }
 
@@ -1538,6 +1552,7 @@ function collectDataInputForm() {
 }
 
 async function importDataInputFile() {
+    const editor = stationMap;
     const fileInput = document.getElementById('data-input-file');
     const button = document.getElementById('data-input-import-btn');
     const file = fileInput.files[0];
@@ -1557,12 +1572,16 @@ async function importDataInputFile() {
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || '导入失败');
+        if (editor !== stationMap) return;
         fileInput.value = '';
-        await loadDataInputStations();
+        if (!await loadDataInputStations()) {
+            if (editor === stationMap) setDataInputStatus('导入完成，部分站点未能刷新，请重试刷新名录', true);
+            return;
+        }
         const data = result.data;
         setDataInputStatus(`导入完成 · 新增 ${data.created} 条，更新 ${data.updated} 条`);
     } catch (error) {
-        setDataInputStatus(`导入失败：${error.message}`, true);
+        if (editor === stationMap) setDataInputStatus(`导入失败：${error.message}`, true);
     } finally {
         button.disabled = false;
     }
@@ -1573,6 +1592,15 @@ async function saveDataInputStation(event) {
     const form = event.currentTarget;
     if (!form.reportValidity()) return;
     const payload = collectDataInputForm();
+    if (!payload.station_code || !payload.name || !payload.address || !payload.district) {
+        return setDataInputStatus('请填写站点编码、名称、所属行政区及详细地址，不能仅输入空格', true);
+    }
+    if (stationRequest) return setDataInputStatus('正在更新站点，请稍后保存', true);
+    const editor = stationMap;
+    if (!editor) return;
+    const validation = editor.confirmSave();
+    if (validation.error) return setDataInputStatus(validation.error, true);
+    if (!validation.accepted) return;
     const editingId = dataInputState.editingId;
     const button = document.getElementById('data-input-submit');
     button.disabled = true;
@@ -1584,28 +1612,36 @@ async function saveDataInputStation(event) {
             body: JSON.stringify(payload)
         });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.detail || '保存失败');
-        resetDataInputForm();
-        await loadDataInputStations();
-        setDataInputStatus(editingId ? '修改已保存' : '新充电站已保存');
+        if (!response.ok) {
+            const reason = Array.isArray(result.detail)
+                ? result.detail.map(item => item.msg).join('、') : result.detail;
+            throw new Error(reason || '保存失败');
+        }
+        if (editor !== stationMap) return;
+        if (editingId === dataInputState.editingId &&
+            JSON.stringify(payload) === JSON.stringify(collectDataInputForm())) resetDataInputForm();
+        if (await loadDataInputStations()) setDataInputStatus(editingId ? '修改已保存' : '新充电站已保存');
+        else if (editor === stationMap) setDataInputStatus('已保存，部分站点未能刷新，请重试刷新名录', true);
     } catch (error) {
-        setDataInputStatus(`保存失败：${error.message}`, true);
+        if (editor === stationMap) setDataInputStatus(`保存失败：${error.message}`, true);
     } finally {
         button.disabled = false;
     }
 }
 
 async function deleteDataInputStation(stationId) {
+    const editor = stationMap;
     const record = dataInputState.records.find(item => item.id === stationId);
     if (!record || !window.confirm(`确定停用“${record.name}”吗？`)) return;
     try {
         const response = await fetch(`${INPUT_API_BASE}/stations/${stationId}`, { method: 'DELETE' });
         const result = await response.json();
         if (!response.ok) throw new Error(result.detail || '停用失败');
+        if (editor !== stationMap) return;
         if (dataInputState.editingId === stationId) resetDataInputForm();
         await loadDataInputStations();
     } catch (error) {
-        setDataInputStatus(`停用失败：${error.message}`, true);
+        if (editor === stationMap) setDataInputStatus(`停用失败：${error.message}`, true);
     }
 }
 

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>城市充电基础设施决策平台</title>
     <link rel="stylesheet" href="/workspace-theme.css">
-    <link rel="stylesheet" href="/style.css?v=20261213-openlayers-portal">
+    <link rel="stylesheet" href="/style.css?v=station-map-2">
 </head>
 <body>
     <svg class="nav-icon-defs" aria-hidden="true" focusable="false">
@@ -389,7 +389,7 @@
             <div>
                 <span class="data-input-eyebrow">CHARGING ASSET ENTRY</span>
                 <h1>充电设施数据输入管理</h1>
-                <span id="data-input-status" class="data-input-status">录入充电站及充电桩基础信息</span>
+                <span id="data-input-status" role="status" class="data-input-status">录入充电站及充电桩基础信息</span>
             </div>
             <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()" style="width:auto;padding:0 12px;font-size:14px">返回首页</button>
         </header>
@@ -400,6 +400,7 @@
                         <span class="data-input-eyebrow">STATION FORM</span>
                         <h2 id="data-input-form-title">新增充电站</h2>
                     </div>
+                    <button id="station-panel-toggle" aria-controls="station-map-panel station-list-panel" class="data-input-secondary-btn" type="button">站点名录</button>
                     <button id="data-input-reset" class="data-input-secondary-btn" type="button">清空</button>
                 </div>
                 <div class="data-input-import">
@@ -424,6 +425,7 @@
                         <label class="data-input-wide">详细地址<span>*</span><input id="input-address" required maxlength="240" placeholder="街道、门牌号或停车场位置"></label>
                         <label>经度<span>*</span><input id="input-longitude" type="number" required min="113" max="116" step="0.000001" placeholder="114.305500"></label>
                         <label>纬度<span>*</span><input id="input-latitude" type="number" required min="29" max="32" step="0.000001" placeholder="30.592800"></label>
+                        <div id="station-validation" class="data-input-wide" role="status" hidden></div>
                         <label>站点类型
                             <select id="input-station-type"><option>公共充电站</option><option>专用充电站</option><option>换电站</option><option>其他</option></select>
                         </label>
@@ -442,7 +444,24 @@
                     </div>
                 </form>
             </aside>
-            <section class="data-input-list-panel">
+            <section id="station-map-panel" aria-label="设施定位">
+                <div class="station-map-tools">
+                    <div><span class="data-input-eyebrow">WGS84 · 武汉市</span><h2>设施定位</h2></div>
+                    <button type="button" id="station-locate" class="data-input-secondary-btn" disabled>定位当前</button>
+                    <button type="button" id="station-overview" class="data-input-secondary-btn">全市范围</button>
+                    <button type="button" id="station-pick" class="data-input-primary-btn" aria-pressed="false">开启选点</button>
+                </div>
+                <div class="station-map-body">
+                    <div id="station-map" tabindex="0" aria-label="武汉市设施地图"></div>
+                    <div id="station-map-warning" role="status" hidden>部分底图加载失败，请核对地图服务</div>
+                    <div id="station-map-info" role="status" hidden></div>
+                </div>
+                <div class="station-map-footer">
+                    <div id="station-pick-hint" role="status"></div>
+                    <div class="station-legend"><span>站点库 · 只读</span><span>已录入</span><span>当前坐标</span></div>
+                </div>
+            </section>
+            <section id="station-list-panel" class="data-input-list-panel" hidden>
                 <div class="data-input-section-heading">
                     <div>
                         <span class="data-input-eyebrow">STATION DIRECTORY</span>
