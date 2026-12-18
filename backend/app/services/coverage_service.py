@@ -47,6 +47,12 @@ def covered_demand_points(db, geometry):
     return [[float(x), float(y)] for x, y in rows]
 
 
+BUFFER_MERGE = """
+ SELECT ST_UnaryUnion(ST_Collect(ST_Buffer(ST_Transform(geom,4547), :distance))) AS geom
+ FROM public.charging_poi WHERE id = ANY(:ids)
+"""
+
+
 def analyze_coverage(db, request: CoverageAnalysisRequest) -> dict:
     stations = resolve_selected_stations(db, request.selection)
     ids = [station["id"] for station in stations]
@@ -58,13 +64,8 @@ def analyze_coverage(db, request: CoverageAnalysisRequest) -> dict:
     geometry, area = None, 0.0
 
     if ids and request.analysis.type == "spatial_distance":
-        row = db.execute(text('''
-            WITH coverage AS (
-                SELECT ST_UnaryUnion(ST_Collect(
-                    ST_Buffer(ST_Transform(geom, 4547), :distance)
-                )) AS geom
-                FROM public.charging_poi WHERE id = ANY(:ids)
-            )
+        row = db.execute(text(f'''
+            WITH coverage AS ({BUFFER_MERGE})
             SELECT ST_AsGeoJSON(ST_Transform(geom, 4326), 7) AS geometry,
                    ST_Area(geom) / 1000000.0 AS area
             FROM coverage

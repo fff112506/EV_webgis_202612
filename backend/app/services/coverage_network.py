@@ -86,8 +86,17 @@ def get_network(db) -> RoadNetwork:
         return network
 
 
+def network_generation(network=None):
+    """Identify the in-process road snapshot while its configured TTL is valid."""
+    with _cache_lock:
+        for loaded, graph in _cache.values():
+            if (network is None or network is graph) and monotonic()-loaded < get_settings().coverage_network_cache_seconds:
+                return loaded
+    return None
+
+
 def reachable_coverage(network, stations, cutoff, weight, *, snap_tolerance,
-                       connector_speed, road_buffer, working_graph=None):
+                       connector_speed, road_buffer, working_graph=None, demand=None, check=lambda: None):
     """Include partial edges; snapping and access connectors consume the budget."""
     # A multi-site request can reuse its own copy. Never mutate the cached graph.
     graph = network.graph.copy() if working_graph is None else working_graph
@@ -104,7 +113,9 @@ def reachable_coverage(network, stations, cutoff, weight, *, snap_tolerance,
         if cost <= cutoff and (previous is None or cost < previous):
             graph.add_edge(origin, node, key="seed", **{weight: cost})
 
+    seeds = {}
     for station in stations:
+        check()
         point = Point(station["x"], station["y"])
         index = int(network.tree.nearest(point))
         line = network.lines[index]
@@ -120,6 +131,7 @@ def reachable_coverage(network, stations, cutoff, weight, *, snap_tolerance,
         snapped_count += 1
         if offset > 0:
             pieces.append(LineString([point, snap]))
+        seeds.setdefault(index, []).append((line.project(snap), connector_cost))
         direction = network.directions[index]
         oriented_lines = []
         if direction in ("B", "T"):
@@ -136,10 +148,15 @@ def reachable_coverage(network, stations, cutoff, weight, *, snap_tolerance,
             if position < 1e-7:
                 add_seed(_node(oriented.coords[0]), connector_cost)
 
+    def edge_cost(_source, _target, edges):
+        check()
+        return min(edge[weight] for edge in edges.values())
+
     distances = nx.single_source_dijkstra_path_length(
-        graph, origin, cutoff=cutoff, weight=weight,
+        graph, origin, cutoff=cutoff, weight=edge_cost,
     )
     for node, cost in distances.items():
+        check()
         if node == origin:
             continue
         for _, _, edge in network.graph.out_edges(node, data=True):
@@ -149,8 +166,30 @@ def reachable_coverage(network, stations, cutoff, weight, *, snap_tolerance,
                 pieces.append(substring(edge["geometry"], 0, ratio, normalized=True))
 
     # A road-corridor approximation, not an interpolated isochrone or convex hull.
+    flags = []
+    for point in demand or []:
+        check()
+        index = int(network.tree.nearest(point))
+        line = network.lines[index]
+        position = line.project(point)
+        offset = point.distance(line.interpolate(position))
+        if offset > snap_tolerance:
+            flags.append(None)
+            continue
+        factor = 1 if weight == "distance" else .06 / network.speeds[index]
+        connector = offset if weight == "distance" else offset*.06/connector_speed
+        costs = []
+        direction = network.directions[index]
+        if direction in ("B","F"):
+            costs.append(distances.get(_node(line.coords[-1]),float("inf"))+(line.length-position)*factor)
+            costs.extend(cost+(p-position)*factor for p,cost in seeds.get(index,()) if p>=position)
+        if direction in ("B","T"):
+            costs.append(distances.get(_node(line.coords[0]),float("inf"))+position*factor)
+            costs.extend(cost+(position-p)*factor for p,cost in seeds.get(index,()) if p<=position)
+        flags.append(connector+min(costs)<=cutoff)
     coverage = union_all(pieces).buffer(road_buffer) if pieces else union_all([])
     return coverage, {
+        **({"flags":flags} if demand is not None else {}),
         "snapped_station_count": snapped_count,
         "skipped_station_count": len(stations) - snapped_count,
         "road_count": len(network.lines),
