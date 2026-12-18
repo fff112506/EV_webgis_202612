@@ -30,6 +30,10 @@ import SpatialTools from './SpatialTools.vue'
 // ========================================
 
 const props = defineProps({
+  scenarioMode: {
+    type: Boolean,
+    default: false
+  },
   dayType: {type: String, default: "weekday"},
   communities: {
     type: Array,
@@ -131,7 +135,52 @@ function numeric(label, breaks, unit = '', reverse = false, field = null) {
   return { label, breaks, unit, reverse, field }
 }
 
+const scenarioCategories = {
+  balanced: ['供需相对协调型', '#459e88'],
+  external_compensation: ['外部补充型', '#91b85b'],
+  home_supply_shortage: ['居住地供给不足型', '#d5b35c'],
+  high_public_dependency: ['公共充电高依赖型', '#df9250'],
+  compound_risk: ['复合失衡风险型', '#b64d59'],
+  unavailable: ['无法评估', '#aeb5bd']
+}
+
 const configs = {
+  estimated_nev: numeric(
+    '新能源汽车估算数量',
+    [20, 50, 100, 200], '辆'
+  ),
+  total_demand: numeric(
+    '日均总充电需求',
+    [100, 300, 600, 1000], 'kWh/日'
+  ),
+  home_demand: numeric(
+    '居住地意向充电需求',
+    [100, 200, 400, 800], 'kWh/日'
+  ),
+  private_chargers: numeric(
+    '私人充电桩估算数量',
+    [10, 30, 60, 100], '个', true
+  ),
+  effective_capacity: numeric(
+    '居住地有效供给容量',
+    [200, 500, 1000, 2000], 'kWh/日', true
+  ),
+  home_supply: numeric(
+    '居住地实际测算服务量',
+    [50, 100, 300, 600], 'kWh/日', true
+  ),
+  home_satisfaction: numeric(
+    '居住地需求满足率',
+    [0.2, 0.4, 0.6, 0.8], '%', true
+  ),
+  home_gap: numeric(
+    '居住地充电缺口',
+    [100, 200, 400, 600], 'kWh/日'
+  ),
+  external_demand: numeric(
+    '外部充电需求',
+    [100, 200, 400, 800], 'kWh/日'
+  ),
   comprehensive_diagnosis_type: {
     label: '综合诊断类型',
     categories
@@ -211,7 +260,12 @@ const configs = {
     'kWh/日',
     true,
     'effective_capacity'
-  )
+  ),
+  scenario_diagnosis: {
+  label: '综合供需诊断',
+  categories: scenarioCategories,
+  field: 'comprehensive_diagnosis_type'
+},
 }
 
 // ========================================
@@ -494,7 +548,14 @@ defineExpose({
 
     <!-- 地图容器 -->
     <div ref="target" class="map-target"></div>
-    <SpatialTools ref="tools" :day-type="dayType" @start="startAnalysis" @clear="clearAnalysis" @result="showResult" />
+    <SpatialTools
+  v-if="!scenarioMode"
+  ref="tools"
+  :day-type="dayType"
+  @start="startAnalysis"
+  @clear="clearAnalysis"
+  @result="showResult"
+/>
 
     <!-- 当前图层标题 -->
     <div class="map-heading">

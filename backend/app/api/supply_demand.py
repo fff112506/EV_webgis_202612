@@ -309,3 +309,29 @@ def get_city_job(task_id: str = Path(pattern=r"^[0-9a-f]{32}$")):
     if (RESULT_DIR / f"{task_id}.json").is_file():
         return {"data": {"task_id": task_id, "status": "complete"}}
     raise HTTPException(status_code=404, detail="未找到全域任务，请重新运行")
+
+from app.services.regional_balance import get_regional_result
+
+
+@router.get("/tasks/{task_id}/regional")
+def regional_result(
+    task_id: str = Path(pattern=r"^[0-9a-f]{32}$"),
+    refresh: bool = False,
+    db: Session = Depends(get_db)
+):
+    try:
+        return {
+            "data": get_regional_result(
+                db, task_id, refresh
+            )
+        }
+
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail=str(exc)
+        ) from exc
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail=str(exc)
+        ) from exc

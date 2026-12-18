@@ -12,6 +12,7 @@ import 'ol/ol.css'
 import request from '../api/request'
 import Icon from './SupplyIcon.vue'
 import ActivityDemandEvidence from './ActivityDemandEvidence.vue'
+import { groupAreas } from '../areaDemand.js'
 
 defineProps({ embedded: Boolean })
 
@@ -53,7 +54,6 @@ const activityRadiusKm = computed({
 const labels={water:'水域 · 不参与评价',missing_demand:'数据不足',zero_demand:'零公共充电需求',no_supply:'无可达供给',insufficient:'供给不足',sufficient:'供给充足',low_sufficient:'低需求 · 供给充足',low_insufficient:'低需求 · 服务薄弱',high_sufficient:'高需求 · 供给充足',high_insufficient:'高需求 · 供给不足',high_no_supply:'高需求 · 无可达供给'}
 const networkLabels={no_supply:'覆盖盲区',insufficient:'站点容量不足',sufficient:'情景下已满足',missing_network:'路网接入不足',missing_demand:'需求数据不足',zero_demand:'零估算需求',water:'水域 · 不参与评价'}
 const colors={missing_network:'#e4e7e2',water:'#bedde1',missing_demand:'#ccd1ce',zero_demand:'#e1e6e2',no_supply:'#d96f52',insufficient:'#efbe67',sufficient:'#83bda5',low_sufficient:'#c3daca',low_insufficient:'#f6e8b8',high_sufficient:'#83bda5',high_insufficient:'#e79565',high_no_supply:'#ce5946'}
-import { groupAreas } from '../areaDemand.js'
 const areas = computed(() => result.value?.network ? groupAreas(result.value).areas : [])
 function focusArea(area) {
   const ids = new Set(area.cells.map(cell => cell.id))
@@ -74,6 +74,162 @@ const residentialLayer=new VectorLayer({source:residentialSource,visible:false,s
 const selectedCommunity=ref(null)
 const gridCommunities=computed(()=>selected.value?residentialSource.getFeatures().filter(f=>f.get('kind')==='community'&&f.get('grid_id')===selected.value.id).map(f=>f.getProperties()):[])
 const format=new GeoJSON()
+
+const regionalData = shallowRef(null)
+const regionalBusy = ref(false)
+const regionalError = ref('')
+const districtId = ref(null)
+const streetId = ref(null)
+
+const districtSource = new VectorSource()
+const streetSource = new VectorSource()
+
+const districtLayer = new VectorLayer({
+  source: districtSource,
+  zIndex: 20,
+  style: feature => new Style({
+    stroke: new Stroke({
+      color: '#34483e',
+      width: feature.get('id') === districtId.value ? 3 : 1.5
+    })
+  })
+})
+
+const streetLayer = new VectorLayer({
+  source: streetSource,
+  zIndex: 21,
+  style: feature => new Style({
+    stroke: new Stroke({
+      color: '#53685c',
+      width: feature.get('id') === streetId.value ? 3 : 1.2,
+      lineDash: feature.get('id') === streetId.value
+        ? undefined : [5, 3]
+    })
+  })
+})
+
+const districtOptions = computed(() =>
+  regionalData.value?.districts.features ?? []
+)
+
+const streetOptions = computed(() =>
+  (regionalData.value?.streets.features ?? []).filter(
+    f => f.properties.district_id === districtId.value
+      && !f.properties.is_unassigned
+  )
+)
+
+const regionalStats = computed(() => {
+  if (!regionalData.value) return null
+
+  if (streetId.value != null) {
+    return streetOptions.value.find(
+      f => f.properties.id === streetId.value
+    )?.properties
+  }
+
+  if (districtId.value != null) {
+    return districtOptions.value.find(
+      f => f.properties.id === districtId.value
+    )?.properties
+  }
+
+  return regionalData.value.city
+})
+
+function fitRegion(source, id) {
+  const feature = source.getFeatures().find(
+    f => f.get('id') === id
+  )
+
+  if (feature) {
+    map.getView().fit(feature.getGeometry().getExtent(), {
+      padding: [40, 40, 40, 40],
+      duration: 350,
+      maxZoom: 15
+    })
+  }
+}
+
+function changeDistrict() {
+  streetId.value = null
+  streetSource.clear()
+  selectionSource.clear()
+  selected.value = null
+
+  streetSource.addFeatures(format.readFeatures({
+    type: 'FeatureCollection',
+    features: streetOptions.value
+  }, {featureProjection: 'EPSG:4326'}))
+
+  districtLayer.changed()
+  streetLayer.changed()
+
+  if (districtId.value == null) {
+    resetView()
+  } else {
+    fitRegion(districtSource, districtId.value)
+  }
+
+  openSidebar('overview')
+}
+
+function changeStreet() {
+  selected.value = null
+  selectionSource.clear()
+  streetLayer.changed()
+
+  if (streetId.value != null) {
+    fitRegion(streetSource, streetId.value)
+  } else {
+    fitRegion(districtSource, districtId.value)
+  }
+
+  openSidebar('overview')
+}
+
+let regionalVersion = 0
+
+async function loadRegional(data) {
+  const version = ++regionalVersion
+
+  regionalData.value = null
+  districtId.value = null
+  streetId.value = null
+  districtSource.clear()
+  streetSource.clear()
+  regionalError.value = ''
+  regionalBusy.value = false
+
+  if (data.district.id !== 0) return
+
+  regionalBusy.value = true
+
+  try {
+    const response = await request.get(
+      `/api/v1/supply-demand/tasks/${data.task_id}/regional`,
+      {timeout: 120000}
+    )
+
+    if (disposed || version !== regionalVersion) return
+
+    regionalData.value = response.data
+
+    districtSource.addFeatures(format.readFeatures(
+      response.data.districts,
+      {featureProjection: 'EPSG:4326'}
+    ))
+  } catch (e) {
+    if (version === regionalVersion) {
+      regionalError.value = '行政区及街道统计加载失败'
+    }
+  } finally {
+    if (version === regionalVersion) {
+      regionalBusy.value = false
+    }
+  }
+}
+
 let map,contextVersion=0
 const number=(n,d=0)=>n==null?'—':Number(n).toLocaleString('zh-CN',{maximumFractionDigits:d})
 const compact=n=>n==null?'—':n>=10000?`${(n/10000).toFixed(1)}万`:number(n)
@@ -349,7 +505,7 @@ async function loadContext(id, boundaryOnly = false) {
     if (version === contextVersion) error.value = '道路与边界加载失败，可继续查看供需分析。'
   }
 }
-function display(data){result.value=data;metric.value='status';showStations.value=false;stationLayer.setVisible(false);selected.value=null;selectedStation.value=null;selectedCommunity.value=null;residentialSource.clear();if(data.residential_geojson)residentialSource.addFeatures(format.readFeatures(data.residential_geojson,{featureProjection:'EPSG:4326'}));selectionSource.clear();loadSettings(data);source.clear();source.addFeatures(format.readFeatures(data.geojson,{featureProjection:'EPSG:4326'}));waterSource.clear();if(data.water_geojson)waterSource.addFeatures(format.readFeatures(data.water_geojson,{featureProjection:'EPSG:4326'}));stationSource.clear();if(data.stations)stationSource.addFeatures(format.readFeatures(data.stations,{featureProjection:'EPSG:4326'}));nextTick(()=>{if(!disposed&&source.getFeatures().length){map.updateSize();map.getView().fit(source.getExtent(),{padding:[24,34,30,34],maxZoom:14})}});layer.changed();stationLayer.changed();showContext.value=data.district.id!==0;contextLayer.setVisible(showContext.value);loadContext(data.district.id,!showContext.value);const url=new URL(location.href);url.searchParams.delete('job');url.searchParams.set('task',data.task_id);history.replaceState(null,'',url)}
+function display(data){result.value=data;loadRegional(data);metric.value='status';showStations.value=false;stationLayer.setVisible(false);selected.value=null;selectedStation.value=null;selectedCommunity.value=null;residentialSource.clear();if(data.residential_geojson)residentialSource.addFeatures(format.readFeatures(data.residential_geojson,{featureProjection:'EPSG:4326'}));selectionSource.clear();loadSettings(data);source.clear();source.addFeatures(format.readFeatures(data.geojson,{featureProjection:'EPSG:4326'}));waterSource.clear();if(data.water_geojson)waterSource.addFeatures(format.readFeatures(data.water_geojson,{featureProjection:'EPSG:4326'}));stationSource.clear();if(data.stations)stationSource.addFeatures(format.readFeatures(data.stations,{featureProjection:'EPSG:4326'}));nextTick(()=>{if(!disposed&&source.getFeatures().length){map.updateSize();map.getView().fit(source.getExtent(),{padding:[24,34,30,34],maxZoom:14})}});layer.changed();stationLayer.changed();showContext.value=data.district.id!==0;contextLayer.setVisible(showContext.value);loadContext(data.district.id,!showContext.value);const url=new URL(location.href);url.searchParams.delete('job');url.searchParams.set('task',data.task_id);history.replaceState(null,'',url)}
 let disposed = false
 
 function changeRegion() {
@@ -420,6 +576,8 @@ async function loadCityJob(taskId) {
 }
 
 async function analyze() {
+  form.value.district_id = 0
+  form.value.grid_size = 1000
   if (form.value.district_id == null || busy.value) return
   if (!(form.value.activity_radius_m >= 500 && form.value.activity_radius_m <= 20000)) {
     settings.value = true
@@ -464,7 +622,8 @@ function download() {
 }
 function resetView(){const extent=source.getFeatures().length?source.getExtent():contextSource.getExtent();if(extent.every(Number.isFinite))map.getView().fit(extent,{padding:[24,34,30,34],duration:350})}
 onMounted(async()=>{
-  map=new Map({target:container.value,layers:[basemap,contextLayer,layer,waterLayer,boundaryLayer,mapLabels,createWuhanBoundaryLayer('EPSG:4326'),residentialLayer,stationLayer,selectionLayer],view:new View({projection:'EPSG:4326',center:[114.3,30.6],zoom:11})})
+  map=new Map({target:container.value,layers:[basemap,contextLayer,layer,waterLayer,boundaryLayer,mapLabels,createWuhanBoundaryLayer('EPSG:4326'),residentialLayer,stationLayer,selectionLayer,
+districtLayer,streetLayer],view:new View({projection:'EPSG:4326',center:[114.3,30.6],zoom:11})})
   map.on('singleclick', e => {
     if (metric.value === 'station_load') {
       const station = map.forEachFeatureAtPixel(e.pixel, f => f.getProperties(), {
@@ -529,7 +688,37 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
           :key="m.key" type="button" :aria-pressed="metric===m.key" @click="selectMetric(m.key)">{{m.label}}</button>
       </nav>
       <div class="sd-actions">
-        <label class="sd-region"><Icon name="pin" :size="17"/><select v-model="form.district_id" aria-label="分析范围" :disabled="busy" @change="selectRegion"><option v-for="r in regions" :key="r.id" :value="r.id">{{r.name}}</option></select></label>
+        <template v-if="result?.district.id === 0">
+          <label class="sd-region">
+            <select v-model="districtId"
+                    :disabled="regionalBusy || busy"
+                    @change="changeDistrict">
+              <option :value="null">武汉全域</option>
+              <option v-for="f in districtOptions"
+                      :key="f.properties.id"
+                      :value="f.properties.id">
+                {{f.properties.name}}
+              </option>
+            </select>
+          </label>
+
+          <label v-if="districtId != null" class="sd-region">
+            <select v-model="streetId"
+                    :disabled="!streetOptions.length || busy"
+                    @change="changeStreet">
+              <option :value="null">
+                {{streetOptions.length ? '全部街道' : '暂无街道数据'}}
+              </option>
+              <option v-for="f in streetOptions"
+                      :key="f.properties.id"
+                      :value="f.properties.id">
+                {{f.properties.name}}
+              </option>
+            </select>
+          </label>
+        </template>
+
+        <span v-else>武汉全域分析</span>
         <button class="sd-secondary sd-settings-toggle" @click="settings=!settings"><Icon name="sliders" :size="16"/>分析设置</button>
         <button class="sd-primary" :disabled="busy||form.district_id==null" @click="analyze"><span :class="{'sd-spin':busy}"><Icon :name="busy?'target':'bolt'" :size="17"/></span>{{busy?'正在计算':'运行分析'}}</button>
         <button class="sd-secondary" type="button" aria-controls="sd-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen">{{sidebarOpen?'收起侧栏':'展开侧栏'}}</button>
@@ -601,43 +790,99 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
       </section>
       <aside v-show="sidebarOpen" id="sd-sidebar" class="sd-sidebar"><div class="sd-tabs"><button v-for="t in tabs" :key="t.key" :class="{active:tab===t.key}" @click="tab=t.key">{{t.label}}</button></div><div class="sd-sidebar-scroll">
         <template v-if="tab==='overview'">
-          <section v-if="result?.network && metric!=='station_load'" class="sd-kpis sd-gap-kpis" aria-label="供需结果概览">
-            <article class="sd-kpi sd-gap-card">
-              <div class="sd-ring sd-gap-ring" :style="{'--progress':(serviceGap.areaPercent??0)+'%'}">
-                <strong>{{number(serviceGap.areaPercent,1)}}<small v-if="serviceGap.areaPercent!=null">%</small></strong>
-              </div>
-              <div class="sd-gap-copy">
-                <span>充电服务缺口面积占比</span>
-                <small>{{number(serviceGap.gapArea/1e6,2)}} / {{number(serviceGap.assessedArea/1e6,2)}} km² 可评价面积</small>
-              </div>
-            </article>
-            <article class="sd-kpi sd-gap-card">
-              <div class="sd-ring sd-gap-ring" :style="{'--progress':(serviceGap.demandPercent??0)+'%'}">
-                <strong>{{number(serviceGap.demandPercent,1)}}<small v-if="serviceGap.demandPercent!=null">%</small></strong>
-              </div>
-              <div class="sd-gap-copy">
-                <span>未满足需求占比</span>
-                <small>{{number(serviceGap.unmetDemand,1)}} / {{number(serviceGap.assessedDemand,1)}} 次/天可评价需求</small>
-              </div>
-            </article>
-            <article class="sd-kpi">
-              <span>路网接入待核查</span>
-              <strong>{{number(serviceGap.uncheckedGrids)}}<em>格</em></strong>
-              <small>已估需求 {{number(serviceGap.uncheckedDemand,1)}} 次/天，单独统计</small>
-            </article>
-          </section>
-          <section v-else class="sd-kpis" aria-label="分析概览">
-            <article v-if="metric==='station_load'" class="sd-kpi">
-              <span>情景容量占用率至少 90%</span>
-              <strong>{{number(stationLoads.highCount)}}<em> / {{number(stationLoads.connectedCount)}} 站</em></strong>
-              <small>占已接入路网的候选站，含区外</small>
-            </article><article v-else class="sd-kpi sd-score"><div class="sd-ring" :style="{'--progress':`${priorityPercent||0}%`}"><strong>{{number(priorityPercent)}}<small>%</small></strong></div><div><span>重点缺口面积占比</span><b>{{priorityPercent==null?'等待分析':priorityPercent>30?'关注服务缺口':'持续优化布局'}}</b><small>{{result?.water_mask?'水域不参与供需评价':'基于当前参数的估算'}}</small></div></article><article class="sd-kpi"><span>区域人口 <Icon name="people"/></span><strong>{{compact(stats.population_in_grids)}}</strong><small>{{populationMode==='raster'?'WorldPop · 网格内人口估计':'建筑模式无区域人口汇总'}}</small></article><article class="sd-kpi"><span>筛选站点 <Icon name="bolt"/></span><strong>{{number(stats.selected_station_count)}}<em>站</em></strong><small>{{result?.district.id===0?'武汉全域候选站':'含区界外 '+(result?.network?.competition_buffer_m||1000)/1000+' 公里'}}</small></article><article v-if="metric==='station_load'" class="sd-kpi"><span>站点合计分配量</span><strong>{{number(stationLoads.total,1)}}</strong><small>次/天 · {{result?.district.id===0?'武汉全域需求':'含区外需求'}}</small></article><article v-else class="sd-kpi"><span>优先关注网格 <Icon name="target"/></span><strong>{{result?number(priorityCount):'—'}}<em>个</em></strong><small>高需求且供给不足</small></article><article class="sd-kpi"><span>优先区域人口 <Icon name="people"/></span><strong>{{compact(stats.priority_population)}}</strong><small>高需求缺口网格内人口</small></article></section>
-          <dl v-if="result?.network && metric!=='station_load'" class="sd-overview-strip" aria-label="供需概览补充指标">
-            <div><dt>可评价网格</dt><dd>{{number(serviceGap.assessedGrids)}} 格</dd></div>
-            <div><dt>覆盖盲区</dt><dd>{{number(serviceGap.blindGrids)}} 格</dd></div>
-            <div><dt>容量缺口</dt><dd>{{number(serviceGap.capacityGapGrids)}} 格</dd></div>
-            <div><dt>{{result.district.id===0?'候选充电站':'候选站（含区外缓冲区）'}}</dt><dd>{{number(stats.selected_station_count)}} 站</dd></div>
-          </dl>
+          <p v-if="regionalBusy" class="sd-note">
+            正在加载分区域统计……
+          </p>
+
+          <p v-if="regionalError" class="sd-note">
+            {{regionalError}}
+          </p>
+
+          <template v-if="regionalStats && metric==='status'">
+            <section class="sd-section">
+              <h2>{{regionalStats.name || '武汉全域'}}供需统计</h2>
+
+              <dl class="sd-overview-strip">
+                <div>
+                  <dt>已知公共充电需求</dt>
+                  <dd>{{number(regionalStats.demand,1)}} 次/天</dd>
+                </div>
+                <div>
+                  <dt>已分配服务量</dt>
+                  <dd>{{number(regionalStats.supply,1)}} 次/天</dd>
+                </div>
+                <div>
+                  <dt>已确认未满足需求</dt>
+                  <dd>{{number(regionalStats.unmet_demand,1)}} 次/天</dd>
+                </div>
+                <div>
+                  <dt>有效需求满足率</dt>
+                  <dd>{{regionalStats.ratio == null
+                    ? '数据不足'
+                    : number(regionalStats.ratio*100,2)+'%'}}</dd>
+                </div>
+                <div>
+                  <dt>有效评价面积占比</dt>
+                  <dd>{{regionalStats.evaluation_coverage == null
+                    ? '数据不足'
+                    : number(regionalStats.evaluation_coverage*100,2)+'%'}}</dd>
+                </div>
+                <div>
+                  <dt>重点优化面积</dt>
+                  <dd>{{number(regionalStats.priority_area_m2/1e6,2)}} km²</dd>
+                </div>
+              </dl>
+
+              <p class="sd-note">
+                基于武汉全域原有网格计算结果进行空间聚合。
+              </p>
+
+              <p v-if="districtId != null && !streetOptions.length"
+                 class="sd-note">
+                当前行政区缺少街道边界数据。
+              </p>
+            </section>
+          </template>
+
+          <template v-else>
+            <section v-if="result?.network && metric!=='station_load'" class="sd-kpis sd-gap-kpis" aria-label="供需结果概览">
+              <article class="sd-kpi sd-gap-card">
+                <div class="sd-ring sd-gap-ring" :style="{'--progress':(serviceGap.areaPercent??0)+'%'}">
+                  <strong>{{number(serviceGap.areaPercent,1)}}<small v-if="serviceGap.areaPercent!=null">%</small></strong>
+                </div>
+                <div class="sd-gap-copy">
+                  <span>充电服务缺口面积占比</span>
+                  <small>{{number(serviceGap.gapArea/1e6,2)}} / {{number(serviceGap.assessedArea/1e6,2)}} km² 可评价面积</small>
+                </div>
+              </article>
+              <article class="sd-kpi sd-gap-card">
+                <div class="sd-ring sd-gap-ring" :style="{'--progress':(serviceGap.demandPercent??0)+'%'}">
+                  <strong>{{number(serviceGap.demandPercent,1)}}<small v-if="serviceGap.demandPercent!=null">%</small></strong>
+                </div>
+                <div class="sd-gap-copy">
+                  <span>未满足需求占比</span>
+                  <small>{{number(serviceGap.unmetDemand,1)}} / {{number(serviceGap.assessedDemand,1)}} 次/天可评价需求</small>
+                </div>
+              </article>
+              <article class="sd-kpi">
+                <span>路网接入待核查</span>
+                <strong>{{number(serviceGap.uncheckedGrids)}}<em>格</em></strong>
+                <small>已估需求 {{number(serviceGap.uncheckedDemand,1)}} 次/天，单独统计</small>
+              </article>
+            </section>
+            <section v-else class="sd-kpis" aria-label="分析概览">
+              <article v-if="metric==='station_load'" class="sd-kpi">
+                <span>情景容量占用率至少 90%</span>
+                <strong>{{number(stationLoads.highCount)}}<em> / {{number(stationLoads.connectedCount)}} 站</em></strong>
+                <small>占已接入路网的候选站，含区外</small>
+              </article><article v-else class="sd-kpi sd-score"><div class="sd-ring" :style="{'--progress':`${priorityPercent||0}%`}"><strong>{{number(priorityPercent)}}<small>%</small></strong></div><div><span>重点缺口面积占比</span><b>{{priorityPercent==null?'等待分析':priorityPercent>30?'关注服务缺口':'持续优化布局'}}</b><small>{{result?.water_mask?'水域不参与供需评价':'基于当前参数的估算'}}</small></div></article><article class="sd-kpi"><span>区域人口 <Icon name="people"/></span><strong>{{compact(stats.population_in_grids)}}</strong><small>{{populationMode==='raster'?'WorldPop · 网格内人口估计':'建筑模式无区域人口汇总'}}</small></article><article class="sd-kpi"><span>筛选站点 <Icon name="bolt"/></span><strong>{{number(stats.selected_station_count)}}<em>站</em></strong><small>{{result?.district.id===0?'武汉全域候选站':'含区界外 '+(result?.network?.competition_buffer_m||1000)/1000+' 公里'}}</small></article><article v-if="metric==='station_load'" class="sd-kpi"><span>站点合计分配量</span><strong>{{number(stationLoads.total,1)}}</strong><small>次/天 · {{result?.district.id===0?'武汉全域需求':'含区外需求'}}</small></article><article v-else class="sd-kpi"><span>优先关注网格 <Icon name="target"/></span><strong>{{result?number(priorityCount):'—'}}<em>个</em></strong><small>高需求且供给不足</small></article><article class="sd-kpi"><span>优先区域人口 <Icon name="people"/></span><strong>{{compact(stats.priority_population)}}</strong><small>高需求缺口网格内人口</small></article></section>
+            <dl v-if="result?.network && metric!=='station_load'" class="sd-overview-strip" aria-label="供需概览补充指标">
+              <div><dt>可评价网格</dt><dd>{{number(serviceGap.assessedGrids)}} 格</dd></div>
+              <div><dt>覆盖盲区</dt><dd>{{number(serviceGap.blindGrids)}} 格</dd></div>
+              <div><dt>容量缺口</dt><dd>{{number(serviceGap.capacityGapGrids)}} 格</dd></div>
+              <div><dt>{{result.district.id===0?'候选充电站':'候选站（含区外缓冲区）'}}</dt><dd>{{number(stats.selected_station_count)}} 站</dd></div>
+            </dl>
+          </template>
         </template>
         <template v-else-if="tab==='insights'">
           <section v-if="metric==='station_load'" class="sd-section sd-station-panel">
