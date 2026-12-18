@@ -733,3 +733,174 @@ def get_diagnosis_detail(
         (community_id, day_type)
     )
     return result
+
+import json
+from typing import Literal
+
+from fastapi import HTTPException
+
+from app.schemas.community_scenario import CommunityScenarioParameters
+from app.services.community_scenario_runtime import (
+    load_base,
+    run_scenario,
+    get_result,
+    filter_daily,
+    summarize,
+    hourly_summary,
+)
+
+
+def scenario_records(df):
+    return json.loads(
+        df.to_json(orient="records", force_ascii=False)
+    )
+
+
+def require_scenario(scenario_id):
+    try:
+        return get_result(scenario_id)
+    except KeyError:
+        raise HTTPException(
+            status_code=404,
+            detail="情景结果不存在，请重新测算"
+        )
+
+
+@router.get("/scenario/parameters")
+def scenario_parameters():
+    return {
+        "data": CommunityScenarioParameters().model_dump(),
+        "source_parameters": scenario_records(
+            load_base()["parameters"]
+        )
+    }
+
+
+@router.post("/scenario/run")
+def scenario_run(p: CommunityScenarioParameters):
+    scenario_id, cached = run_scenario(p)
+    result = get_result(scenario_id)
+
+    return {
+        "scenario_id": scenario_id,
+        "cached": cached,
+        "elapsed": result["elapsed"],
+        "weekday": summarize(result["daily"]["weekday"]),
+        "weekend": summarize(result["daily"]["weekend"])
+    }
+
+
+@router.get("/scenario/{scenario_id}/summary")
+def scenario_summary(
+    scenario_id: str,
+    day_type: Literal["weekday", "weekend"] = "weekday",
+    district_id: str | None = None,
+    community_id: str | None = None
+):
+    result = require_scenario(scenario_id)
+    df = filter_daily(
+        result, day_type, district_id, community_id
+    )
+
+    return {"data": summarize(df)}
+
+
+@router.get("/scenario/{scenario_id}/communities")
+def scenario_communities(
+    scenario_id: str,
+    day_type: Literal["weekday", "weekend"] = "weekday",
+    district_id: str | None = None,
+    community_id: str | None = None
+):
+    result = require_scenario(scenario_id)
+    df = filter_daily(
+        result, day_type, district_id, community_id
+    )
+
+    return {"data": scenario_records(df)}
+
+
+@router.get("/scenario/{scenario_id}/hourly")
+def scenario_hourly(
+    scenario_id: str,
+    day_type: Literal["weekday", "weekend"] = "weekday",
+    district_id: str | None = None,
+    community_id: str | None = None
+):
+    result = require_scenario(scenario_id)
+    df = filter_daily(
+        result, day_type, district_id, community_id
+    )
+
+    hourly = hourly_summary(result, df, day_type)
+
+    return {"data": scenario_records(hourly)}
+
+
+@router.get("/scenario/{scenario_id}/pressure")
+def scenario_pressure(
+    scenario_id: str,
+    day_type: Literal["weekday", "weekend"] = "weekday"
+):
+    result = require_scenario(scenario_id)
+
+    return {
+        "data": scenario_records(
+            result["pressure"][day_type]
+        )
+    }
+
+from fastapi import Query
+
+
+@router.get("/scenario/{scenario_id}/hourly-map")
+def scenario_hourly_map(
+    scenario_id: str,
+    day_type: Literal["weekday", "weekend"] = "weekday",
+    hour: int = Query(12, ge=0, le=23),
+    district_id: str | None = None
+):
+    result = require_scenario(scenario_id)
+
+    daily = filter_daily(
+        result, day_type, district_id
+    )
+
+    weights = result["hourly_weights"]
+
+    selected = weights[
+        (weights["day_type"] == day_type)
+        & (weights["hour"] == hour)
+    ]
+
+    if len(selected) != 1:
+        raise HTTPException(
+            status_code=422,
+            detail="分时权重数据异常"
+        )
+
+    w = selected.iloc[0]
+
+    df = daily[["community_id", "district_id"]].copy()
+
+    df["hour"] = hour
+
+    df["hourly_home_served"] = (
+        daily["home_supply"] * w["home_weight"]
+    )
+
+    df["hourly_work_served"] = (
+        daily["work_served"] * w["work_weight"]
+    )
+
+    df["hourly_public_demand"] = (
+        daily["public_demand"] * w["public_weight"]
+    )
+
+    df["hourly_total_demand"] = (
+        df["hourly_home_served"]
+        + df["hourly_work_served"]
+        + df["hourly_public_demand"]
+    )
+
+    return {"data": scenario_records(df)}
