@@ -197,3 +197,29 @@ def test_origin_mismatch(run, monkeypatch):
     with pytest.raises(SystemExit):
         run("--offline")
     assert remote.download.call_count == 3
+
+
+def test_analysis_without_snapshot_or_orders(run, monkeypatch, tmp_path):
+    from app.api.demand import router
+    from app.dynamic import snapshot
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(snapshot, "PATH", train.PATH)
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    root = "/api/v1/demand/dynamic"
+    assert client.get(root + "/base").status_code == 503
+    run()
+    a = client.get(root + "/atlas").json()["data"]
+    assert a["meta"]["model_type"] == "M1"
+    assert a["crs"] == "EPSG:4326" and abs(a["cells"][0][0] - 114) < 0.01
+    train.PATH.unlink()
+    manifest = json.loads((tmp_path / "cache/current.json").read_text())
+    (tmp_path / "cache" / (manifest["tables"][ORDER]["sha256"] + ".csv")).unlink()
+    assert client.get(root + "/base").json()["data"][0]["poi_name"] == "甲"
+    b = client.get(root + "/atlas").json()["data"]
+    assert b["meta"]["model_type"] == "M0" and b["meta"]["curves"] is None
+    assert b["cells"] == a["cells"]
+    assert remote.download.call_count == 3

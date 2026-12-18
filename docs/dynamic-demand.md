@@ -100,3 +100,20 @@ $base = 'http://127.0.0.1:8000/api/v1/demand/dynamic'
 - 先检查 model_type、dynamic_supported、fallback、sources 和 created。M1 应说明场景共用时间规律。M0 禁用日期、时间切换并隐藏曲线，仍传合法 day、hour，hourly 为 null，intensity 为静态总强度。503 展示服务状态，不补假数据。
 - 支持 day=weekday 或 weekend、hour=0 至 23、scene=office/commercial/transport/public、district_id。省略场景或行政区即全选。detail=points 为 WGS84 点，heat 为米制格心三元组，summary 省略空间数组。核对同一筛选下 intensity、分区之和、点之和及热力之和。动态模式应与 hourly 对应小时一致。
 - 原 POST /api/v1/demand/hotspot 继续保留。当前仅完成隔离测试，仍需本地验证实际编码、数据库聚合耗时、样本支持、模型快照及 HTTP 响应。样本站点地理集中、快充偏多和用途缺失会限制解释范围。
+
+## 阶段 3.2 充电需求分析页面
+
+在已配置 backend/.env、虚拟环境与前端依赖的仓库根目录执行。已有有效快照或基础表缓存时可以直接构建前端并启动。只有需要准备数据时才在 backend 目录选择前文的一条构建命令。
+
+```powershell
+npm --prefix frontend run build
+.\start.ps1
+```
+
+打开 http://127.0.0.1:8000/analysis/?embed=1&view=hotspot 或从门户进入充电需求分析。每日订单分布仍可从页头打开，保留 view=orders。没有独立网格页。
+
+- GET /api/v1/demand/dynamic/base 优先校验完整批次或续传清单中的 charging_demand 文件，读取原始点。订单文件缺失不影响使用。没有可读缓存时尝试有效快照的 raw，早期快照可能没有名称和区名。基础模式按 keyword 统计，缺失时用 poi_type。筛选数量除以全市原始点数。缺少可用坐标的记录计入统计并在地图提示。
+- GET /api/v1/demand/dynamic/atlas 返回模型状态、时间权重、按区与场景汇总的有效点数，以及格心数组 [经度, 纬度, district_id, scene, 基础权重和]。后端用 Rasterio 将 EPSG:32650 格心转为 EPSG:4326，浏览器用 OpenLayers 转至 EPSG:3857。场景贡献始终使用所选区全部场景作分母，行政区排名使用当前场景全市合计作分母。热力色阶上界取全市各格内各场景跨两类日期、全部小时的峰值之和的最大值，切换时段不重新拉伸。地图用屏幕核平滑，颜色适合在同一缩放级别比较。
+- 没有可用快照时，atlas 按现有清洗与聚合规则在内存中生成 M0。若仅有 POI 文件，可排除分类识别的充电站，无法核对 charging_station 同址记录，页面会注明。此时不会发布新快照，原有依赖快照的接口仍可返回 503。缺少基础数据时按前文准备缓存后点击重试。
+- 选择时间和场景仅使用页面缓存。重新构建后刷新页面或在各模式点重新加载。天地图、/api/community/districts 和 /api/v1/supply-demand/home-map/boundary 仍需要服务可用。离线模型缓存不包含底图。
+- 隔离验收截图使用模拟底图与模拟数据，仅展示交互和布局。[基础数据分析](screenshots/demand-base.png) · [潜在需求分析](screenshots/demand-potential.png)

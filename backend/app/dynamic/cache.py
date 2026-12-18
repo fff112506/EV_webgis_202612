@@ -101,7 +101,7 @@ def parse(path, table, csv_import):
         ) from None
 
 
-def manifest(root, name):
+def manifest(root, name, tables=None):
     try:
         m = json.loads((root / name).read_text(encoding="utf8"))
         if m["schema"] != SCHEMA or m["source"] not in ("csv", "postgres"):
@@ -113,6 +113,8 @@ def manifest(root, name):
         ):
             raise ValueError
         for table, info in m["tables"].items():
+            if tables is not None and table not in tables:
+                continue
             if (
                 info["fields"] != FIELDS[table]
                 or info["table"] != "public." + table

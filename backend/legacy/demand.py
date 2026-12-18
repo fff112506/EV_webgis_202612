@@ -108,10 +108,8 @@ class Snapshot:
         return frame.loc[distance > self.tolerance].drop_duplicates(LOCATION)
 
 
-def prepare(rows, stations, tolerance):
-    occupied = {point for row in stations if (point := coordinates(row)) is not None}
-    if not occupied:
-        raise HTTPException(503, "现有充电站缺少有效坐标，无法核验重复建设")
+def demand_frame(rows, occupied):
+    """Shared POI filters. Charger coordinates found in POI tags extend occupied."""
     records = []
     for row in rows:
         point = coordinates(row)
@@ -134,6 +132,14 @@ def prepare(rows, stations, tolerance):
     if demand.empty:
         raise HTTPException(503, "过滤后无有效需求 POI，请检查数据")
     demand["base_weight"] = demand.category.map(WEIGHTS).astype(float)
+    return demand, frame
+
+
+def prepare(rows, stations, tolerance):
+    occupied = {point for row in stations if (point := coordinates(row)) is not None}
+    if not occupied:
+        raise HTTPException(503, "现有充电站缺少有效坐标，无法核验重复建设")
+    demand, frame = demand_frame(rows, occupied)
     candidates = frame.loc[frame.candidate.notna()].copy()
     candidates["category"] = candidates.candidate
     return Snapshot(demand, candidates, cKDTree(xyz(list(occupied))), tolerance, cKDTree(demand[LOCATION]))

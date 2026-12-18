@@ -7,7 +7,6 @@ import os
 import shutil
 import tempfile
 import time
-from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
@@ -93,12 +92,7 @@ def build(raw, sites, orders, excluded=(), times=None):
         log.append(f"有效站 {len(samples)}，有效订单 {count}")
     with stage(times, 4, "构建 POI 空间场景特征") as log:
         points, x, groups = data.spatial_features(raw, sites, sorted(samples))
-        cells = defaultdict(float)
-        for p in points:
-            a, b = p.pop("x"), p.pop("y")
-            cells[
-                int(a // data.GRID), int(b // data.GRID), p["district_id"], p["scene"]
-            ] += p["weight"]
+        cells = data.aggregate_cells(points)
         log.append(f"有效点 {len(points)}，空间组 {len(set(groups))}")
     with stage(times, 5, "检查场景矩阵并拟合时间权重") as log:
         fit = model.fit(samples, x, groups)
@@ -156,6 +150,8 @@ def build(raw, sites, orders, excluded=(), times=None):
                 for k in (
                     "id",
                     "poi_type",
+                    "poi_name",
+                    "district",
                     "keyword",
                     "district_id",
                     "longitude",
@@ -174,7 +170,7 @@ def build(raw, sites, orders, excluded=(), times=None):
         meta=meta,
         points=points,
         raw=original,
-        cells=[[*k, v] for k, v in cells.items()],
+        cells=cells,
     )
 
 

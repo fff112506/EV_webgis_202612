@@ -1,10 +1,10 @@
 """Read-only snapshot and time-independent spatial features."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 
 import numpy as np
 import pandas as pd
-from legacy.demand import coordinates, prepare
+from legacy.demand import coordinates, demand_frame
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
@@ -85,7 +85,8 @@ def profiles(rows, minimum=MINIMUM, days=MIN_DAYS):
 
 
 def spatial_features(raw, stations, ids):
-    frame = prepare(raw, stations, 0).demand
+    occupied = {point for row in stations if (point := coordinates(row)) is not None}
+    frame, _ = demand_frame(raw, occupied)
     original = {r["id"]: r for r in raw}
     points = []
     for r in frame.itertuples():
@@ -130,3 +131,13 @@ def spatial_groups(tree):
     graph.data = (graph.data < GROUP_DISTANCE).astype(float)
     graph.eliminate_zeros()
     return connected_components(graph, directed=False)[1]
+
+
+def aggregate_cells(points):
+    cells = defaultdict(float)
+    for p in points:
+        a, b = p.pop("x"), p.pop("y")
+        cells[int(a // GRID), int(b // GRID), p["district_id"], p["scene"]] += p[
+            "weight"
+        ]
+    return [[*key, value] for key, value in cells.items()]

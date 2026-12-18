@@ -133,3 +133,17 @@ def dynamic(
             ],
         )
     return success(result)
+
+
+@router.get("/dynamic/base")
+def base_inventory():
+    from app.dynamic.analysis import base
+
+    return success(base())
+
+
+@router.get("/dynamic/atlas")
+def demand_atlas():
+    from app.dynamic.analysis import atlas
+
+    return success(atlas())
