@@ -9,7 +9,7 @@
         :class="{ active: activeView === 'coverage' }"
         @click="activeView = 'coverage'"
       >
-        路网服务可达性
+        充电设施空间可达性分析
       </button>
       <button
         type="button"
@@ -25,7 +25,8 @@
     <OrderSpatialView v-else-if="activeView === 'orders'" :embedded="embedded" />
     <SimulationView v-else-if="activeView === 'simulation'" />
     <SchemeComparisonView v-else-if="activeView === 'scheme-comparison'" />
-    <CoverageView v-else-if="activeView === 'coverage'" />
+    <Accessibility v-else-if="activeView === 'coverage'" />
+    <CoverageView v-else-if="activeView === 'legacy-coverage'" />
     <SupplyAnalysis v-else-if="['supply','sample'].includes(activeView)" :key="activeView" :initial="activeView" />
     <DemandAnalysis v-else :embedded="embedded" @orders="activeView = 'sample'" />
   </div>
@@ -35,6 +36,7 @@
 import { defineAsyncComponent, onMounted, ref } from 'vue'
 
 import CoverageView from './components/CoverageView.vue'
+const Accessibility = defineAsyncComponent(() => import('./components/Accessibility.vue'))
 const SupplyAnalysis = defineAsyncComponent(() => import('./components/SupplyAnalysis.vue'))
 const DemandAnalysis = defineAsyncComponent(() => import("./components/DemandAnalysis.vue"))
 import SchemeComparisonView from './components/SchemeComparisonView.vue'
@@ -46,7 +48,7 @@ const OrderSpatialView = defineAsyncComponent(() => import('./components/OrderSp
 const query = new URLSearchParams(window.location.search)
 const embedded = query.get('embed') === '1'
 const requestedView = query.get('view')
-const supportedViews = new Set(['supply','sample','simulation', 'coverage', 'hotspot', 'orders', 'scheme-comparison', 'supply-demand', 'community'])
+const supportedViews = new Set(['legacy-coverage','supply','sample','simulation', 'coverage', 'hotspot', 'orders', 'scheme-comparison', 'supply-demand', 'community'])
 const activeView = ref(supportedViews.has(requestedView) ? requestedView : 'coverage')
 
 onMounted(() => {

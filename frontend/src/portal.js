@@ -368,7 +368,7 @@ function openChargingModule(view = 'hotspot') {
     const moduleTitles = {
         'supply-demand': '城市充电供需平衡概览',
         community: '小区供需专题',
-        coverage: '路网服务可达性',
+        coverage: '充电设施空间可达性分析',
         hotspot: '充电需求分析',
         supply: '充电设施供给分析', sample: '样本站点运营',
         orders: '每日订单分布',
