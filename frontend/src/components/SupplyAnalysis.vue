@@ -68,6 +68,26 @@ const ranked = computed(() =>
     (a, b) => (b[metric.value] ?? -1) - (a[metric.value] ?? -1),
   ),
 )
+const catalog = shallowRef(null),
+  catalogError = ref('')
+const sampleAreas = computed(() =>
+  [...new Set((catalog.value || []).map((s) => s.district).filter(Boolean))]
+    .sort()
+    .map((name) => ({ name })),
+)
+async function directory() {
+  catalogError.value = ''
+  try {
+    catalog.value = (
+      await req.get('/api/v1/supply-analysis/stations', {
+        signal: lifecycle.signal,
+        timeout: 30000,
+      })
+    ).data
+  } catch {
+    catalogError.value = '样本站点目录加载失败'
+  }
+}
 const chosen = computed(() => ranked.value.find((s) => s.id === sid.value))
 const unit = computed(() => (metric.value === 'orders' ? '笔' : 'kWh'))
 const source = new VectorSource(),
@@ -89,7 +109,7 @@ async function base() {
 }
 async function load() {
   controller?.abort()
-  ops.value = null
+  detail.value = null
   error.value = ''
   if (!sample.value) return
   const local = new AbortController()
@@ -108,7 +128,10 @@ async function load() {
     })
     if (!local.signal.aborted) ops.value = r.data
   } catch {
-    if (!local.signal.aborted) error.value = '运营统计加载失败'
+    if (!local.signal.aborted)
+      error.value = ops.value
+        ? '运营统计加载失败，显示上次成功结果'
+        : '运营统计加载失败'
   } finally {
     if (!local.signal.aborted) loading.value = false
   }
@@ -120,14 +143,31 @@ watch([area, year, calendar, sample], () => {
 watch([area, year, calendar, sample, sid], load)
 function paint() {
   source.clear()
-  const points = visible.value.map((r) => ({ r, xy: r.coordinates }))
-  if (sample.value)
-    for (const r of ranked.value) points.push({ r, xy: [r.lng, r.lat] })
+  const active = new Map(ranked.value.map((r) => [r.id, r]))
+  const points = sample.value
+    ? (catalog.value || [])
+        .filter(
+          (r) =>
+            (!area.value || r.district === area.value) &&
+            r.lng >= 113 &&
+            r.lng <= 116 &&
+            r.lat >= 29 &&
+            r.lat <= 32,
+        )
+        .map((site) => ({
+          r: {
+            ...site,
+            ...active.get(site.id),
+            coordinates: [site.lng, site.lat],
+          },
+          xy: [site.lng, site.lat],
+        }))
+    : visible.value.map((r) => ({ r, xy: r.coordinates }))
   const max = Math.max(1, ...ranked.value.map((r) => r[metric.value] || 0))
   for (const { r, xy } of points) {
     const f = new Feature(new Point(fromLonLat(xy)))
     f.set('row', r)
-    const station = r.id != null
+    const station = sample.value && r.orders > 0
     f.setStyle(
       new Style({
         zIndex: station ? 2 : 1,
@@ -151,7 +191,7 @@ function paint() {
     source.addFeature(f)
   }
 }
-watch([visible, ranked, metric, sample, sid], paint)
+watch([catalog, visible, ranked, metric, sample, sid], paint)
 function locate() {
   const feature = boundaries
     .getFeatures()
@@ -161,6 +201,10 @@ function locate() {
     map.getView().fit(extent, { padding: [30, 30, 30, 30], maxZoom: 13 })
 }
 watch(area, () => nextTick(locate))
+watch(sample, (mode) => {
+  if (mode && !catalog.value) directory()
+  if (!mode && !facilities.value) base()
+})
 onMounted(async () => {
   map = new MapView({
     target: target.value,
@@ -181,7 +225,7 @@ onMounted(async () => {
     map.forEachFeatureAtPixel(e.pixel, (f) => {
       const r = f.get('row')
       if (r) {
-        if (sample.value && r.id != null) sid.value = r.id
+        if (sample.value && r.orders > 0) sid.value = r.id
         else detail.value = r
         return true
       }
@@ -197,7 +241,7 @@ onMounted(async () => {
     })
     .catch(() => {})
   load()
-  await base()
+  await (sample.value ? directory() : base())
   await nextTick()
   locate()
 })
@@ -232,7 +276,9 @@ function line(values, scale) {
         <label
           >行政区<select v-model="area">
             <option value="">武汉市全域</option>
-            <option v-for="r in rows">{{ r.name }}</option>
+            <option v-for="r in sample ? sampleAreas : rows">
+              {{ r.name }}
+            </option>
           </select></label
         >
         <template v-if="sample"
@@ -267,9 +313,10 @@ function line(values, scale) {
               >
             </article>
             <p>
-              缺站点 ID {{ ops.missing_id }} 笔 · 无法定位
-              {{ ops.unlocated }} 笔 · 缺时间 {{ ops.undated }} 笔 · 缺电量
-              {{ ops.orders - ops.measured }} 笔
+              成功关联 {{ ops.linked }} 笔 · 未关联
+              {{ ops.unmatched }} 笔（其中缺站点 ID {{ ops.missing_id }} 笔） ·
+              已关联但无法定位 {{ ops.unlocated }} 笔 · 缺时间
+              {{ ops.undated }} 笔 · 缺电量 {{ ops.orders - ops.measured }} 笔
             </p></template
           ></template
         >
@@ -289,10 +336,15 @@ function line(values, scale) {
           </article>
           <p>采用首页充电站 POI 筛选口径。</p></template
         >
-        <p v-if="baseError">
+        <p v-if="sample && catalogError">
+          {{ catalogError }} <button @click="directory">重试</button>
+        </p>
+        <p v-if="!sample && baseError">
           {{ baseError }} <button @click="base">重试</button>
         </p>
-        <p v-if="loading && sample">正在聚合订单…</p>
+        <p v-if="loading && sample">
+          正在读取或构建运营统计，首次加载需聚合历史订单…
+        </p>
         <p v-if="error">{{ error }} <button @click="load">重试</button></p>
         <p v-if="sample && ops && !ops.orders">当前范围无订单</p>
       </aside>
@@ -402,7 +454,13 @@ function line(values, scale) {
           </svg>
           <div v-for="(v, k) in ops.profiles">
             {{ k
-            }}<svg viewBox="0 0 300 62"><polyline :points="line(v, Math.max(1, ...Object.values(ops.profiles).flat()))" /></svg>
+            }}<svg viewBox="0 0 300 62">
+              <polyline
+                :points="
+                  line(v, Math.max(1, ...Object.values(ops.profiles).flat()))
+                "
+              />
+            </svg>
           </div>
         </section>
         <section>

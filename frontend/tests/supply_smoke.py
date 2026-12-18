@@ -18,6 +18,7 @@ def handle(route):
         if f.is_dir():f=f/'index.html'
         return route.fulfill(path=f) if f.is_file() else route.abort()
     if u.path.endswith('/facilities'):data=dict(stations=points,areas=[dict(name=name,km2=100+i*12) for i,name in enumerate(areas)])
+    elif u.path.endswith('/stations'):data=stations+[dict(id=90,name='无订单测试站',district=areas[0],lng=114.2,lat=30.5)]
     elif u.path.endswith('/operations'):
         q=parse_qs(u.query)
         rows=[r for r in stations if q.get('area',[r['district']])[0]==r['district']]
@@ -26,7 +27,7 @@ def handle(route):
         n=sum(r['orders'] for r in active)
         hourly=[int(n*(1+min(i,24-i))/180) for i in range(24)]
         monthly=[dict(month=f'2024-{i:02}',orders=n*i,energy=n*i*18) for i in range(1,7)]
-        data=dict(years=[2024],stations=rows,orders=n,energy=n*16,missing_id=0,unlocated=0,undated=0,measured=n,monthly=monthly,hourly=hourly,profiles={'工作日':hourly,'周末':hourly,'节假日':hourly},regional={'武昌区':monthly},duration=[n//3,n//3,n//3,0,0],matrix=[hourly]*7,days=90,active=87,period=['2024-01-01','2024-03-30'])
+        data=dict(years=[2024],stations=rows,orders=n,linked=n,unmatched=0,energy=n*16,missing_id=0,unlocated=0,undated=0,measured=n,monthly=monthly,hourly=hourly,profiles={'工作日':hourly,'周末':hourly,'节假日':hourly},regional={'武昌区':monthly},duration=[n//3,n//3,n//3,0,0],matrix=[hourly]*7,days=90,active=87,period=['2024-01-01','2024-03-30'])
     elif u.path.endswith('/districts'):return route.fulfill(json=dict(type='FeatureCollection',features=[]))
     else:return route.abort()
     return route.fulfill(json={'data':data})
@@ -57,4 +58,17 @@ with sync_playwright() as pw:
     page.route('**/supply-analysis/operations*',lambda r:r.fulfill(status=503,body=''))
     page.locator('select').last.select_option('')
     expect(page.get_by_text('运营统计加载失败',exact=False)).to_be_visible()
+    first=browser.new_page()
+    requests=[]
+    def cold(route):
+        path=urlsplit(route.request.url).path
+        requests.append(path)
+        if path.endswith('/operations'):return route.fulfill(status=500,body='')
+        return handle(route)
+    first.route('**/*',cold)
+    first.goto('http://supply.test/analysis/?embed=1&view=sample')
+    expect(first.get_by_text('运营统计加载失败',exact=False)).to_be_visible()
+    expect(first.locator('select').first.locator('option')).to_have_count(4)
+    assert '/api/v1/supply-analysis/stations' in requests
+    assert '/api/v1/supply-analysis/facilities' not in requests
     browser.close()
