@@ -44,3 +44,52 @@ def list_charging_stations(
         "message": "success",
         "data": stations,
     }
+
+
+@router.get("/supply-analysis/facilities")
+def supply_facilities(db: Session = Depends(get_db)):
+    from sqlalchemy import text
+
+    areas = (
+        db.execute(
+            text(
+                "SELECT name,ST_Area(ST_Transform(geom,4326)::geography)/1000000 AS km2 FROM public.wh_district"
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return {"data": {"stations": get_map_stations(db), "areas": areas}}
+
+
+@router.get("/supply-analysis/operations")
+def supply_operations(
+    area: str = "",
+    year: int = 0,
+    calendar: str = "",
+    station: int | None = None,
+    db: Session = Depends(get_db),
+):
+    from app.services.supply_operations import groups, summarize
+
+    return {"data": summarize(groups(db), area, year, calendar, station)}
+
+
+@router.get("/supply-analysis/stations")
+def sample_catalog(db: Session = Depends(get_db)):
+    from sqlalchemy import text
+
+    rows = (
+        db.execute(
+            text("""
+        SELECT s.id, s.station_name AS name, d.name AS district,
+               s.wgs84_lng AS lng, s.wgs84_lat AS lat
+        FROM public.charging_station AS s
+        LEFT JOIN public.wh_district AS d ON d.id=s.district_id
+        ORDER BY s.id
+    """)
+        )
+        .mappings()
+        .all()
+    )
+    return {"data": rows}
