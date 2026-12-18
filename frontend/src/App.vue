@@ -16,7 +16,7 @@
         :class="{ active: activeView === 'hotspot' }"
         @click="activeView = 'hotspot'"
       >
-        需求点热力
+        充电需求分析
       </button>
     </nav>
 
@@ -26,7 +26,7 @@
     <SimulationView v-else-if="activeView === 'simulation'" />
     <SchemeComparisonView v-else-if="activeView === 'scheme-comparison'" />
     <CoverageView v-else-if="activeView === 'coverage'" />
-    <DemandHotspotView v-else />
+    <DemandAnalysis v-else :embedded="embedded" @orders="activeView = 'orders'" />
   </div>
 </template>
 
@@ -34,7 +34,7 @@
 import { defineAsyncComponent, onMounted, ref } from 'vue'
 
 import CoverageView from './components/CoverageView.vue'
-import DemandHotspotView from './components/DemandHotspotView.vue'
+const DemandAnalysis = defineAsyncComponent(() => import("./components/DemandAnalysis.vue"))
 import SchemeComparisonView from './components/SchemeComparisonView.vue'
 import SupplyDemandView from './components/SupplyDemandView.vue'
 

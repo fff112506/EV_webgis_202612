@@ -76,7 +76,7 @@
                     <span class="menu-label">充电服务时空智能感知分析</span><span class="menu-caret" aria-hidden="true">▼</span>
                 </button>
                 <div id="dropdown-sense" class="dropdown-content">
-                    <a href="#" onclick="openChargingModule('orders'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>需求时空分布</span></a>
+                    <a href="#" onclick="openChargingModule('hotspot'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>充电需求分析</span></a>
                     <a href="#" onclick="openSpatiotemporalModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>充电桩运营时间趋势</span></a>
                     <a href="#" onclick="openChargingModule('coverage'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>路网服务可达性</span></a>
                     <a href="#" onclick="openOperationsModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-activity"></use></svg><span>充电桩运营空间与效能</span></a>
@@ -147,11 +147,11 @@
     <section id="charging-module" class="charging-module" aria-hidden="true">
         <header class="charging-module-bar">
             <div>
-                <strong id="charging-module-title">需求时空分布</strong>
+                <strong id="charging-module-title">充电需求分析</strong>
                 <button hidden id="back-operations" class="storage-view-btn" onclick="openOperationsModule()">返回运营效能</button>
                 <span id="demand-switch"  hidden>
                     <button onclick="openChargingModule('orders')">每日订单分布</button>
-                    <button onclick="openChargingModule('hotspot')">需求点热力</button>
+                    <button onclick="openChargingModule('hotspot')">充电需求分析</button>
                 </span>
                 <span id="charging-module-status"  class="charging-module-status">正在连接分析服务...</span>
             </div>
@@ -633,7 +633,7 @@
                 <h3>需求与缺口研判</h3>
                 <p class="scheme-guide-intro">按需查看已有分析，访问状态会保留在当前方案草稿中。</p>
                 <div class="scheme-guide-action-list scheme-guide-analysis-list">
-                    <button type="button" data-guide-analysis="hotspot"><span><b>需求时空分布</b><small>识别充电需求集中区域</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="hotspot"><span><b>充电需求分析</b><small>识别充电需求集中区域</small></span><em>查看</em></button>
                     <button type="button" data-guide-analysis="temporal"><span><b>充电桩运营时间趋势</b><small>判断需求变化趋势与峰值</small></span><em>查看</em></button>
                     <button type="button" data-guide-analysis="coverage"><span><b>路网服务可达性</b><small>定位现有服务覆盖缺口</small></span><em>查看</em></button>
                     <button type="button" data-guide-analysis="operations"><span><b>充电桩运营空间与效能</b><small>核查存量设施运行状态</small></span><em>查看</em></button>

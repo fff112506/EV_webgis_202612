@@ -368,14 +368,14 @@ function openChargingModule(view = 'hotspot') {
         'supply-demand': '城市充电供需平衡概览',
         community: '小区供需专题',
         coverage: '路网服务可达性',
-        hotspot: '需求时空分布',
-        orders: '需求时空分布',
+        hotspot: '充电需求分析',
+        orders: '每日订单分布',
         simulation: '实施后需求模拟',
         'station-map': '充电桩运营空间分布',
         'scheme-comparison': '选址方案对比'
     };
     const switcher = document.getElementById('demand-switch');
-    switcher.hidden = !['hotspot','orders'].includes(view);
+    switcher.hidden = view !== 'orders';
     switcher.querySelectorAll('button').forEach((button, i) => {
         button.setAttribute('aria-pressed', String(view === ['orders','hotspot'][i]));
     });
