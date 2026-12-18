@@ -507,7 +507,10 @@ function line(values, scale) {
 .supply {
   background: #081621;
   color: #dfedf2;
-  min-height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: clip;
   padding: 15px;
   font: 14px/1.5 system-ui;
 }
@@ -541,10 +544,11 @@ h2 {
 .columns > * {
   height: 54vh;
   min-height: 420px;
-  overflow: auto;
+  min-width: 0;
+  overflow: hidden;
 }
-.columns main {
-  position: relative;
+.columns aside { height:auto; overflow:visible; overflow-wrap:anywhere; }
+.columns main { position:sticky; top:0;
   padding: 0;
   background: #dce9e9;
 }
@@ -648,4 +652,8 @@ th {
     grid-template-columns: 1fr 1fr;
   }
 }
+.bottom { min-width:0; overflow-wrap:anywhere }
+:global(.analysis-shell:has(> .supply) > .analysis-tabs){position:static;transform:none;width:100%;overflow:auto}
+:global(.analysis-shell:has(> .supply)){height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+.supply{flex:1}
 </style>

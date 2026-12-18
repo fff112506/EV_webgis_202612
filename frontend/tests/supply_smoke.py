@@ -71,4 +71,24 @@ with sync_playwright() as pw:
     expect(first.locator('select').first.locator('option')).to_have_count(4)
     assert '/api/v1/supply-analysis/stations' in requests
     assert '/api/v1/supply-analysis/facilities' not in requests
+    for embedded in [False,True]:
+        for mode in ['supply','sample']:
+            test=browser.new_page(viewport={'width':1050,'height':510})
+            test.route('**/*',handle)
+            if embedded:
+                test.goto('http://supply.test/')
+                test.evaluate("view=>window.openChargingModule(view)",mode)
+                frame=test.frame_locator('#charging-module-frame')
+            else:
+                test.goto('http://supply.test/analysis/?view='+mode)
+                frame=test
+            bottom=frame.locator('.bottom')
+            expect(bottom).to_be_visible()
+            scroller=frame.locator('.supply')
+            box=scroller.bounding_box()
+            test.mouse.move(box['x']+8,box['y']+box['height']/2)
+            test.mouse.wheel(0,10000)
+            expect(bottom.locator(':scope > :last-child')).to_be_in_viewport()
+            assert scroller.evaluate("e=>e.scrollTop>0 && e.scrollWidth<=e.clientWidth && e.querySelector('.bottom').getBoundingClientRect().bottom<=e.getBoundingClientRect().bottom+1")
+            test.close()
     browser.close()
