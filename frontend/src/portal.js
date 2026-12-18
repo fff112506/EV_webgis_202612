@@ -304,9 +304,9 @@ document.querySelectorAll('[data-guide-analysis]').forEach(button => {
         if (!schemeGuideState.visitedAnalysis.includes(analysis)) schemeGuideState.visitedAnalysis.push(analysis);
         saveSchemeGuideState();
         if (analysis === 'hotspot') openChargingModule('hotspot');
-        if (analysis === 'temporal') openSpatiotemporalModule();
+        if (analysis === 'temporal') openChargingModule('sample');
         if (analysis === 'coverage') openChargingModule('coverage');
-        if (analysis === 'operations') openOperationsModule();
+        if (analysis === 'operations') openChargingModule('sample');
     });
 });
 
@@ -345,6 +345,7 @@ function openSupplyDemandView(event) {
 }
 
 function openChargingModule(view = 'hotspot') {
+    if (view === 'orders') view = 'sample';
     // Ensure the temporal dashboard cannot cover the analysis iframe when switching modules.
     closeSpatiotemporalModule();
     closeOperationsModule();
@@ -369,6 +370,7 @@ function openChargingModule(view = 'hotspot') {
         community: '小区供需专题',
         coverage: '路网服务可达性',
         hotspot: '充电需求分析',
+        supply: '充电设施供给分析', sample: '样本站点运营',
         orders: '每日订单分布',
         simulation: '实施后需求模拟',
         'station-map': '充电桩运营空间分布',
