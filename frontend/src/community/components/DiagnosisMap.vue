@@ -17,12 +17,14 @@ import VectorSource from 'ol/source/Vector.js'
 import Feature from 'ol/Feature.js'
 import Point from 'ol/geom/Point.js'
 import { fromLonLat } from 'ol/proj.js'
+import { createEmpty, extend, isEmpty } from 'ol/extent.js'
 import { Style, Circle as CircleStyle, Fill, Stroke } from 'ol/style.js'
 import 'ol/ol.css'
 import Draw from 'ol/interaction/Draw.js'
 import GeoJSON from 'ol/format/GeoJSON.js'
 import { toLonLat } from 'ol/proj.js'
 import SpatialTools from './SpatialTools.vue'
+import { classifyMetric, configs, legendEntries, validMetric } from '../community-map-style.js'
 
 
 // ========================================
@@ -58,7 +60,9 @@ const props = defineProps({
   selectedId: {
     type: [Number, String],
     default: null
-  }
+  },
+  highlight: [String, Number],
+  highlightLayer: String,
 })
 
 const emit = defineEmits([
@@ -82,6 +86,24 @@ let draw, analysisSource, analysisLayer
 const overlays = {}
 const tools = ref(null)
 const format = new GeoJSON()
+let districtBoundaries
+
+function districtOutlines() {
+  const outlines = new VectorSource()
+  districtBoundaries ??= fetch('/api/community/districts').then(response => {
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return response.json()
+  }).catch(error => {
+    districtBoundaries = null
+    throw error
+  })
+  districtBoundaries.then(data => outlines.addFeatures(format.readFeatures(data, {
+    dataProjection: 'EPSG:4326', featureProjection: 'EPSG:3857',
+  }))).catch(error => console.warn('行政区边界加载失败', error))
+  return new VectorLayer({source: outlines, style: new Style({
+    stroke: new Stroke({color: '#3c6a73b3', width: 1.25}),
+  })})
+}
 
 function clearAnalysis() { if(draw) map?.removeInteraction(draw); draw=null; analysisSource?.clear() }
 function startAnalysis(mode) {
@@ -106,168 +128,6 @@ function showResult(result) {
 // 3. 图层与配色配置
 // ========================================
 
-const colors = [
-  '#4b9b83',
-  '#a7c875',
-  '#d5b35c',
-  '#df9250',
-  '#b64d59'
-]
-
-const categories = {
-  relatively_low_dependency: ['相对低依赖型', '#4b9b83'],
-  medium_public_dependency: ['中公共依赖型', '#d5b35c'],
-  high_public_dependency: ['高公共依赖型', '#df9250'],
-  dual_constraint: ['双重约束型', '#b64d59'],
-  coverage_constraint: ['覆盖约束型', '#854d99'],
-  unavailable: ['无法评价', '#aeb5bd']
-}
-
-const spatial = {
-  combined_advantage: ['综合相对优势型', '#4b9b83'],
-  external_compensation: ['外部潜在补偿型', '#d5b35c'],
-  internal_support: ['内部相对支撑型', '#578bab'],
-  dual_constraint: categories.dual_constraint,
-  unavailable: categories.unavailable
-}
-
-function numeric(label, breaks, unit = '', reverse = false, field = null) {
-  return { label, breaks, unit, reverse, field }
-}
-
-const scenarioCategories = {
-  balanced: ['供需相对协调型', '#459e88'],
-  external_compensation: ['外部补充型', '#91b85b'],
-  home_supply_shortage: ['居住地供给不足型', '#d5b35c'],
-  high_public_dependency: ['公共充电高依赖型', '#df9250'],
-  compound_risk: ['复合失衡风险型', '#b64d59'],
-  unavailable: ['无法评估', '#aeb5bd']
-}
-
-const configs = {
-  estimated_nev: numeric(
-    '新能源汽车估算数量',
-    [20, 50, 100, 200], '辆'
-  ),
-  total_demand: numeric(
-    '日均总充电需求',
-    [100, 300, 600, 1000], 'kWh/日'
-  ),
-  home_demand: numeric(
-    '居住地意向充电需求',
-    [100, 200, 400, 800], 'kWh/日'
-  ),
-  private_chargers: numeric(
-    '私人充电桩估算数量',
-    [10, 30, 60, 100], '个', true
-  ),
-  effective_capacity: numeric(
-    '居住地有效供给容量',
-    [200, 500, 1000, 2000], 'kWh/日', true
-  ),
-  home_supply: numeric(
-    '居住地实际测算服务量',
-    [50, 100, 300, 600], 'kWh/日', true
-  ),
-  home_satisfaction: numeric(
-    '居住地需求满足率',
-    [0.2, 0.4, 0.6, 0.8], '%', true
-  ),
-  home_gap: numeric(
-    '居住地充电缺口',
-    [100, 200, 400, 600], 'kWh/日'
-  ),
-  external_demand: numeric(
-    '外部充电需求',
-    [100, 200, 400, 800], 'kWh/日'
-  ),
-  comprehensive_diagnosis_type: {
-    label: '综合诊断类型',
-    categories
-  },
-  spatial_diagnosis_type: {
-    label: '空间失衡类型',
-    categories: spatial
-  },
-  nearest_distance_m: numeric(
-    '最近公共设施距离',
-    [500, 1000, 1500, 2000],
-    'm'
-  ),
-  accessibility_index: numeric(
-    '公共设施可达性',
-    [1, 2, 4, 8],
-    '',
-    true
-  ),
-  facilities_1000m: numeric(
-    '1km公共设施数量',
-    [1, 5, 10, 20],
-    '处',
-    true
-  ),
-  public_dependency: numeric(
-    '公共充电依赖度',
-    [0.4, 0.6, 0.8, 0.9],
-    '%'
-  ),
-  work_served: numeric(
-    '工作地潜在服务量',
-    [50, 100, 200, 400],
-    'kWh/日',
-    true
-  ),
-  public_demand: numeric(
-    '公共充电需求',
-    [50, 100, 200, 400],
-    'kWh/日'
-  ),
-  surrounding_pressure: numeric(
-    '周边设施需求压力',
-    [250, 500, 1000, 2000],
-    'kWh/日'
-  ),
-  hourly_home_served: numeric(
-    '分时居住地服务量',
-    [5, 10, 20, 50],
-    'kWh'
-  ),
-  hourly_work_served: numeric(
-    '分时工作地服务量',
-    [5, 10, 20, 50],
-    'kWh'
-  ),
-  hourly_public_demand: numeric(
-    '分时公共充电需求',
-    [5, 10, 20, 50],
-    'kWh'
-  ),
-  hourly_total_demand: numeric(
-    '分时总充电负荷',
-    [10, 20, 50, 100],
-    'kWh'
-  ),
-  public_location_pressure: numeric(
-    '公共设施需求压力',
-    [250, 500, 1000, 2000],
-    'kWh/日',
-    false,
-    'allocated_public_demand'
-  ),
-  workplace_capacity: numeric(
-    '工作地设施供给能力',
-    [20, 50, 100, 200],
-    'kWh/日',
-    true,
-    'effective_capacity'
-  ),
-  scenario_diagnosis: {
-  label: '综合供需诊断',
-  categories: scenarioCategories,
-  field: 'comprehensive_diagnosis_type'
-},
-}
-
 // ========================================
 // 4. 计算属性（当前图层、图例与数据）
 // ========================================
@@ -282,46 +142,8 @@ const kind = computed(() => {
   return 'community'
 })
 
-function valid(v) {
-  return (
-    v !== null &&
-    v !== undefined &&
-    v !== '' &&
-    Number.isFinite(Number(v))
-  )
-}
-
-const palette = computed(() =>
-  config.value.reverse ? [...colors].reverse() : colors
-)
-
-const legend = computed(() => {
-  const c = config.value
-
-  if (c.categories) {
-    return Object.entries(c.categories)
-      .filter(([key]) => key !== 'unavailable')
-      .map(([, value]) => ({
-        label: value[0],
-        color: value[1]
-      }))
-  }
-
-  const fmt = v => (
-    c.unit === '%'
-      ? `${Math.round(v * 100)}%`
-      : `${v}${c.unit ? ' ' + c.unit : ''}`
-  )
-
-  return palette.value.map((color, i) => ({
-    color,
-    label: i === 0
-      ? `< ${fmt(c.breaks[0])}`
-      : i === 4
-        ? `≥ ${fmt(c.breaks[3])}`
-        : `${fmt(c.breaks[i - 1])} – < ${fmt(c.breaks[i])}`
-  }))
-})
+const legend = computed(() => legendEntries(config.value))
+const colorByClass = computed(() => new globalThis.Map(legend.value.map(item => [item.key, item.color])))
 
 const rows = computed(() => {
   if (kind.value === 'facility') {
@@ -352,20 +174,13 @@ const rows = computed(() => {
 const styles = new globalThis.Map()
 
 function styleFeature(feature, resolution) {
-  const boost = Math.max(0, Math.min(7, Math.round(1.4 * Math.log2(150 / resolution))))
+  const boost = Math.max(0, Math.min(props.scenarioMode ? 3 : 7, Math.round(1.4 * Math.log2(150 / resolution))))
   const row = feature.get('row')
   const c = config.value
   const v = row[c.field || props.activeLayer]
 
-  let color = '#aeb5bd'
-
-  if (c.categories) {
-    color = c.categories[v]?.[1] || color
-  } else if (valid(v)) {
-    const n = Math.round(Number(v) * 1e10) / 1e10
-    const idx = c.breaks.findIndex(b => n < b)
-    color = palette.value[idx < 0 ? 4 : idx]
-  }
+  const classification = classifyMetric(c, v)
+  const color = colorByClass.value.get(classification) || '#aeb5bd'
 
   const selected = (
     kind.value === 'community' &&
@@ -373,9 +188,13 @@ function styleFeature(feature, resolution) {
     String(row.community_id) === String(props.selectedId)
   )
 
-  const radius = boost + (selected ? 9 : kind.value === 'workplace' ? 3 : 4)
+  const highlightConfig = configs[props.highlightLayer || props.activeLayer]
+  const highlightClass = highlightConfig && classifyMetric(highlightConfig, row[highlightConfig.field || props.highlightLayer || props.activeLayer])
+  const muted = props.highlight != null && props.highlight !== highlightClass && !selected
+  const emphasized = props.highlight != null && !muted
+  const radius = boost + (selected ? 8 : emphasized ? 5 : props.scenarioMode ? 2.75 : kind.value === 'workplace' ? 3 : 4)
 
-  const key = `${color}/${radius}/${selected}`
+  const key = `${color}/${radius}/${selected}/${muted}/${emphasized}`
 
   if (!styles.has(key)) {
     styles.set(
@@ -383,13 +202,13 @@ function styleFeature(feature, resolution) {
       new Style({
         image: new CircleStyle({
           radius,
-          fill: new Fill({ color }),
+          fill: new Fill({ color: props.scenarioMode && !selected ? color + (muted ? '40' : 'e6') : color }),
           stroke: new Stroke({
-            color: selected ? '#17394f' : '#ffffff',
-            width: selected ? 2 : 0.7
+            color: selected ? '#17394f' : muted ? '#ffffff44' : '#ffffff',
+            width: selected ? 2.5 : emphasized ? 1.2 : 0.75
           })
         }),
-        zIndex: selected ? 10 : 1
+        zIndex: selected ? 10 : emphasized ? 2 : 1
       })
     )
   }
@@ -403,7 +222,7 @@ function refresh() {
   const features = []
 
   for (const row of rows.value) {
-    if (!valid(row.longitude) || !valid(row.latitude)) {
+    if (!validMetric(row.longitude) || !validMetric(row.latitude)) {
       continue
     }
 
@@ -455,6 +274,20 @@ function fitFeatures() {
   }
 }
 
+function fitHighlighted() {
+  if (!source || props.highlight == null) return
+  const metric = props.highlightLayer || props.activeLayer
+  const config = configs[metric]
+  if (!config) return
+  const extent = createEmpty()
+  for (const feature of source.getFeatures()) {
+    if (classifyMetric(config, feature.get('row')[config.field || metric]) === props.highlight) {
+      extend(extent, feature.getGeometry().getExtent())
+    }
+  }
+  if (!isEmpty(extent)) map.getView().fit(extent, {padding:[64,52,55,52], maxZoom:15, duration:250})
+}
+
 function locateCommunity(id) {
   if (kind.value !== 'community') return
 
@@ -491,11 +324,12 @@ onMounted(() => {
     })
   })
 
-  for (const name of ['wh_district', 'cWH_road', 'WHwater', 'cWH_buildings', 'charging_poi']) {
+  for (const name of props.scenarioMode ? [] : ['wh_district', 'cWH_road', 'WHwater', 'cWH_buildings', 'charging_poi']) {
     const overlay = createBaseOverlay(name)
     overlays[name] = overlay
     map.getLayers().insertAt(map.getLayers().getLength() - 1, overlay)
   }
+  if (props.scenarioMode) map.getLayers().insertAt(map.getLayers().getLength() - 1, districtOutlines())
   map.getLayers().insertAt(map.getLayers().getLength() - 1, createWuhanBoundaryLayer())
   analysisSource=new VectorSource()
   analysisLayer=new VectorLayer({source:analysisSource,style:f=>new Style({fill:new Fill({color:'#3185bd22'}),stroke:new Stroke({color:'#287aa5',width:2}),image:new CircleStyle({radius:5,fill:new Fill({color:f.get('kind')==='facility'?'#2266cc':f.get('covered')===true?'#26945e':f.get('covered')===false?'#c44444':'#999999'}),stroke:new Stroke({color:'#fff',width:1})})})})
@@ -523,9 +357,9 @@ onMounted(() => {
   })
 })
 
-watch([rows, () => props.activeLayer], refresh)
+watch(rows, refresh)
 
-watch(() => props.selectedId, () => {
+watch(() => [props.selectedId, props.activeLayer, props.highlight, props.highlightLayer], () => {
   layer?.changed()
 })
 
@@ -538,13 +372,14 @@ onBeforeUnmount(() => {
 defineExpose({
   resetView,
   fitFeatures,
+  fitHighlighted,
   locateCommunity,
   updateSize: () => map?.updateSize()
 })
 </script>
 
 <template>
-  <div class="diagnosis-map">
+  <div class="diagnosis-map" :class="{'scenario-map': scenarioMode}">
 
     <!-- 地图容器 -->
     <div ref="target" class="map-target"></div>
@@ -568,24 +403,19 @@ defineExpose({
     </button>
 
     <!-- 图例 -->
-    <div class="legend">
-      <strong>{{ config.label }}</strong>
+    <details class="legend" open>
+      <summary>{{ config.label }}</summary>
 
       <div
         v-for="entry in legend"
-        :key="entry.label"
+        :key="entry.key"
       >
         <i :style="{ background: entry.color }"></i>
         {{ entry.label }}
       </div>
 
-      <div>
-        <i style="background: #aeb5bd"></i>
-        无数据
-      </div>
-
       <small>模型估算 · 非实时设施负荷</small>
-    </div>
+    </details>
 
   </div>
 </template>
@@ -640,10 +470,14 @@ defineExpose({
   line-height: 1.8;
 }
 
-.legend strong {
-  display: block;
+.legend summary {
+  cursor: pointer;
+  font-weight: 650;
   margin-bottom: 4px;
 }
+.scenario-map { min-height: 0; border-radius: 0; }
+.scenario-map .map-heading { top: 12px; left: 48px; max-width: calc(100% - 123px); }
+.scenario-map .legend { max-width: calc(100% - 24px); max-height: 48%; overflow: auto; }
 
 .legend i {
   display: inline-block;

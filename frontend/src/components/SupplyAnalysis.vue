@@ -15,13 +15,44 @@ import Point from 'ol/geom/Point.js'
 import GeoJSON from 'ol/format/GeoJSON.js'
 import VectorLayer from 'ol/layer/Vector.js'
 import VectorSource from 'ol/source/Vector.js'
-import { Circle, Style, Fill, Stroke } from 'ol/style.js'
+import { Circle, Icon, Style, Fill, Stroke } from 'ol/style.js'
 import { fromLonLat } from 'ol/proj.js'
+import { isEmpty } from 'ol/extent.js'
 import { createTiandituLayers } from '../tianditu'
 import { createWuhanBoundaryLayer } from '../wuhan-boundary'
+import { chargerSymbol } from '../charger-symbol'
 import req from '../api/request'
-const props = defineProps({ initial: String })
-const sample = ref(props.initial === 'sample'),
+import AnalysisModuleToolbar from './AnalysisModuleToolbar.vue'
+import AnalysisModeNav from './AnalysisModeNav.vue'
+import AnalysisFloatPanel from './AnalysisFloatPanel.vue'
+import AnalysisBottomPanel from './AnalysisBottomPanel.vue'
+import AnalysisRankList from './AnalysisRankList.vue'
+import AnalysisDataTable from './AnalysisDataTable.vue'
+import SupplyOperationsStats from './SupplyOperationsStats.vue'
+import './gis-workbench.css'
+import './supply-workbench.css'
+import { sampleTitle, supplyTitle } from '../analysis-navigation.js'
+
+const props = defineProps({ mode: String, embedded: Boolean, active: Boolean })
+const emit = defineEmits(['change-view'])
+const modeOptions = [{ id: 'supply', label: '全域设施供给' }, { id: 'sample', label: sampleTitle }]
+const modes = computed({ get: () => props.mode, set: (view) => emit('change-view', view) })
+const metrics = [{ id: 'orders', label: '订单量' }, { id: 'energy', label: '充电量' }]
+const tabs = [
+  { id: 'monthly', label: '月度趋势' }, { id: 'hourly', label: '时段规律' },
+  { id: 'duration', label: '充电时长' }, { id: 'regional', label: '区域月度对比' },
+]
+const tableColumns = [
+  { key: 'name', label: '行政区' }, { key: 'count', label: '设施数量' },
+  { key: 'km2', label: '行政区面积（km²）' },
+  { key: 'density', label: '设施密度（个/km²）' }, { key: 'share', label: '占全市比例' },
+]
+const statsTab = ref('monthly')
+const statsOpen = ref(true)
+const tableOpen = ref(false)
+const drawerHeight = ref(32)
+const workspace = ref()
+const sample = computed(() => props.mode === 'sample'),
   area = ref(''),
   year = ref(0),
   calendar = ref(''),
@@ -35,6 +66,8 @@ const facilities = shallowRef(null),
   error = ref(''),
   baseError = ref(''),
   loading = ref(false)
+const exact = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 20 })
+const compact = (v) => v != null && Math.abs(v) >= 10000 ? fmt(v / 10000) + ' 万' : fmt(v)
 const fmt = (v) =>
   v == null
     ? '—'
@@ -70,12 +103,16 @@ const ranked = computed(() =>
 )
 const catalog = shallowRef(null),
   catalogError = ref('')
+let loadingCatalog = false
+let loadingFacilities = false
 const sampleAreas = computed(() =>
   [...new Set((catalog.value || []).map((s) => s.district).filter(Boolean))]
     .sort()
     .map((name) => ({ name })),
 )
 async function directory() {
+  if (loadingCatalog) return
+  loadingCatalog = true
   catalogError.value = ''
   try {
     catalog.value = (
@@ -86,6 +123,8 @@ async function directory() {
     ).data
   } catch {
     catalogError.value = '样本站点目录加载失败'
+  } finally {
+    loadingCatalog = false
   }
 }
 const chosen = computed(() => ranked.value.find((s) => s.id === sid.value))
@@ -95,6 +134,8 @@ const source = new VectorSource(),
 let map, controller
 const lifecycle = new AbortController()
 async function base() {
+  if (loadingFacilities) return
+  loadingFacilities = true
   baseError.value = ''
   try {
     facilities.value = (
@@ -105,13 +146,18 @@ async function base() {
     ).data
   } catch {
     baseError.value = '设施名录加载失败'
+  } finally {
+    loadingFacilities = false
   }
 }
 async function load() {
   controller?.abort()
   detail.value = null
   error.value = ''
-  if (!sample.value) return
+  if (!sample.value) {
+    loading.value = false
+    return
+  }
   const local = new AbortController()
   controller = local
   loading.value = true
@@ -136,524 +182,341 @@ async function load() {
     if (!local.signal.aborted) loading.value = false
   }
 }
+watch(sample, () => {
+  tableOpen.value = false
+  statsOpen.value = true
+  statsTab.value = 'monthly'
+  drawerHeight.value = 32
+  area.value = ''
+  year.value = 0
+  calendar.value = ''
+  metric.value = 'orders'
+  ops.value = null
+})
 watch([area, year, calendar, sample], () => {
   sid.value = null
   detail.value = null
 })
 watch([area, year, calendar, sample, sid], load)
+const maxCount = computed(() => Math.max(1, ...rows.value.map((row) => row.count)))
+const maxDensity = computed(() => Math.max(0, ...rows.value.map((row) => row.density ?? 0)))
+const maxMetric = computed(() => Math.max(0, ...ranked.value.map((row) => row[metric.value] ?? 0)))
+const safeRatio = (value, max) => value != null && max > 0 ? Math.max(0, value / max) : 0
+const facilityTable = computed(() => rows.value.map((row) => ({ ...row, key: row.name, label: row.name })))
+const rankItems = computed(() => {
+  const entries = sample.value ? ranked.value : facilityTable.value
+  const field = sample.value ? metric.value : density.value ? 'density' : 'count'
+  const max = sample.value ? maxMetric.value : density.value ? maxDensity.value : maxCount.value
+  return entries.map((row) => ({
+    key: sample.value ? row.id : row.name,
+    label: row.name,
+    value: row[field],
+    display: fmt(row[field]),
+    percent: 100 * safeRatio(row[field], max),
+  }))
+})
+const figures = computed(() => {
+  if (sample.value) return [
+    { label: '样本订单总量', value: ops.value?.orders, unit: '笔' },
+    { label: '样本充电总量', value: ops.value?.energy, unit: 'kWh' },
+    { label: '可定位样本站点', value: ops.value ? (sid.value == null ? ranked.value.length : Number(!!chosen.value)) : null, unit: '个' },
+  ]
+  const count = facilities.value ? visible.value.length : null
+  return [
+    { label: '公共充电设施 POI', value: count, unit: '个' },
+    { label: '占全市名录', value: all.value.length ? (100 * count) / all.value.length : null, unit: '%' },
+    { label: '设施密度', value: km.value ? count / km.value : null, unit: '个/km²' },
+  ]
+})
+const drawerOpen = computed(() => sample.value ? statsOpen.value : tableOpen.value)
+const outlineLayer = createWuhanBoundaryLayer()
+const districtStyle = new Style({ stroke: new Stroke({ color: '#398698', width: 1 }) })
+const selectedDistrictStyle = new Style({
+  fill: new Fill({ color: '#97c5ba28' }),
+  stroke: new Stroke({ color: '#217e7d', width: 2.6 }),
+})
+const districtLayer = new VectorLayer({
+  source: boundaries,
+  style: (feature) => feature.get('name') === area.value ? selectedDistrictStyle : districtStyle,
+})
+const stationColors = { orders: '#327e938d', energy: '#ae746093' }
+const chargerIcon = chargerSymbol()
+const unselectedFacilityStyles = [9, 12, 17, 22].map((width) => new Style({
+  image: new Icon({ src: chargerIcon, width }),
+}))
+const selectedFacilityStyle = new Style({
+  image: new Icon({ src: chargerSymbol('#087735', '#ffe281'), width: 27 }),
+  zIndex: 3,
+})
+const symbolCache = new Map()
+function symbol(radius, fill, selected) {
+  const key = [radius, fill, selected].join()
+  if (!symbolCache.has(key)) symbolCache.set(key, new Style({
+    zIndex: selected ? 3 : radius > 4 ? 2 : 1,
+    image: new Circle({
+      radius: selected ? Math.max(7, radius) : radius,
+      fill: new Fill({ color: selected ? '#b47142df' : fill }),
+      stroke: new Stroke({ color: selected ? '#fff8dd' : '#f3fbfae0', width: selected ? 2.3 : 1 }),
+    }),
+  }))
+  return symbolCache.get(key)
+}
+function radiusFor(value) {
+  return 3 + Math.round(10 * Math.sqrt(safeRatio(value, maxMetric.value)))
+}
+const pointLayer = new VectorLayer({
+  source,
+  style: (feature, resolution) => {
+    const row = feature.get('row')
+    if (!sample.value) {
+      if (detail.value === row) return selectedFacilityStyle
+      const zoom = map.getView().getZoomForResolution(resolution)
+      return unselectedFacilityStyles[zoom < 10 ? 0 : zoom < 12 ? 1 : zoom < 14 ? 2 : 3]
+    }
+    const value = row[metric.value]
+    return symbol(radiusFor(value), value > 0 ? stationColors[metric.value] : '#6b8494a3',
+      sid.value === row.id || detail.value?.id === row.id)
+  },
+})
 function paint() {
   source.clear()
-  const active = new Map(ranked.value.map((r) => [r.id, r]))
+  const active = new Map(ranked.value.map((row) => [row.id, row]))
   const points = sample.value
     ? (catalog.value || [])
-        .filter(
-          (r) =>
-            (!area.value || r.district === area.value) &&
-            r.lng >= 113 &&
-            r.lng <= 116 &&
-            r.lat >= 29 &&
-            r.lat <= 32,
-        )
-        .map((site) => ({
-          r: {
-            ...site,
-            ...active.get(site.id),
-            coordinates: [site.lng, site.lat],
-          },
-          xy: [site.lng, site.lat],
-        }))
-    : visible.value.map((r) => ({ r, xy: r.coordinates }))
-  const max = Math.max(1, ...ranked.value.map((r) => r[metric.value] || 0))
-  for (const { r, xy } of points) {
-    const f = new Feature(new Point(fromLonLat(xy)))
-    f.set('row', r)
-    const station = sample.value && r.orders > 0
-    f.setStyle(
-      new Style({
-        zIndex: station ? 2 : 1,
-        image: new Circle({
-          radius: station
-            ? 5 + 14 * Math.sqrt((r[metric.value] || 0) / max)
-            : 4,
-          fill: new Fill({
-            color: station
-              ? sid.value === r.id
-                ? '#f79d35'
-                : '#007eafc9'
-              : sample.value
-                ? '#80909b99'
-                : '#009b92cc',
-          }),
-          stroke: new Stroke({ color: '#fff', width: 1 }),
-        }),
-      }),
-    )
-    source.addFeature(f)
+      .filter((row) => !area.value || row.district === area.value)
+      .map((site) => ({ ...site, ...active.get(site.id), coordinates: [site.lng, site.lat] }))
+    : visible.value
+  const features = []
+  for (const row of points) {
+    const xy = row.coordinates
+    if (!xy || !xy.every(Number.isFinite)) continue
+    features.push(new Feature({ geometry: new Point(fromLonLat(xy)), row }))
+  }
+  source.addFeatures(features)
+}
+watch([catalog, visible, ranked, sample], paint)
+watch([metric, sid, detail], () => pointLayer.changed())
+
+function mapPadding() {
+  const { clientWidth: width, clientHeight: height } = workspace.value
+  const inset = (selector) => Math.min(width * .34, (workspace.value.querySelector(selector)?.offsetWidth || 0) + 38)
+  const drawer = workspace.value.querySelector('.analysis-bottom:not(.is-collapsed)')
+  const bottom = drawer ? Math.min(height * .65, height - drawer.offsetTop + 14) : 60
+  return [68, inset('.supply-overview'), bottom, inset('.supply-filters')]
+}
+function locate() {
+  if (!map || !props.active || !map.getSize()?.every((size) => size > 0)) return
+  districtLayer.changed()
+  const district = area.value && boundaries.getFeatures().find((feature) => feature.get('name') === area.value)
+  const extents = district ? [district.getGeometry().getExtent()] : []
+  if (!area.value) extents.push(outlineLayer.getSource().getExtent(), boundaries.getExtent())
+  extents.push(source.getExtent())
+  const extent = extents.find((value) => !isEmpty(value))
+  if (extent) map.getView().fit(extent, { padding: mapPadding(), maxZoom: 13 })
+}
+function selectArea(name) {
+  if (area.value === name) locate()
+  else area.value = name
+}
+function selectStation(id) {
+  const station = ranked.value.find((row) => row.id === id)
+  if (!station) return
+  detail.value = null
+  sid.value = id
+  const feature = source.getFeatures().find((f) => f.get('row').id === id)
+  if (feature && map.getSize()?.every((size) => size > 0)) {
+    map.getView().fit(feature.getGeometry(), {
+      padding: mapPadding(), maxZoom: Math.max(12, map.getView().getZoom()), duration: 220,
+    })
   }
 }
-watch([catalog, visible, ranked, metric, sample, sid], paint)
-function locate() {
-  const feature = boundaries
-    .getFeatures()
-    .find((f) => f.get('name') === area.value)
-  const extent = feature?.getGeometry().getExtent() || source.getExtent()
-  if (map && Number.isFinite(extent[0]))
-    map.getView().fit(extent, { padding: [30, 30, 30, 30], maxZoom: 13 })
+function selectRank(key) {
+  if (sample.value) selectStation(key)
+  else selectArea(key)
 }
-watch(area, () => nextTick(locate))
+watch([area, sample, () => sample.value ? catalog.value : facilities.value], () => {
+  if (sid.value == null) locate()
+}, { flush: 'post' })
+watch(() => props.active, (active) => {
+  if (active) nextTick(() => map?.updateSize())
+})
 watch(sample, (mode) => {
   if (mode && !catalog.value) directory()
   if (!mode && !facilities.value) base()
 })
-onMounted(async () => {
+onMounted(() => {
   map = new MapView({
     target: target.value,
-    layers: [
-      ...createTiandituLayers(),
-      new VectorLayer({
-        source: boundaries,
-        style: new Style({
-          stroke: new Stroke({ color: '#398698', width: 1 }),
-        }),
-      }),
-      createWuhanBoundaryLayer(),
-      new VectorLayer({ source }),
-    ],
+    layers: [...createTiandituLayers(), districtLayer, outlineLayer, pointLayer],
     view: new View({ center: fromLonLat([114.3, 30.58]), zoom: 10 }),
   })
-  map.on('singleclick', (e) =>
-    map.forEachFeatureAtPixel(e.pixel, (f) => {
-      const r = f.get('row')
-      if (r) {
-        if (sample.value && r.orders > 0) sid.value = r.id
-        else detail.value = r
-        return true
-      }
-    }),
-  )
-  req
-    .get('/api/community/districts', { signal: lifecycle.signal })
-    .then((r) => {
-      boundaries.addFeatures(
-        new GeoJSON().readFeatures(r, { featureProjection: 'EPSG:3857' }),
-      )
-      if (area.value) locate()
-    })
-    .catch(() => {})
+  map.on('singleclick', (event) => {
+    detail.value = null
+    map.forEachFeatureAtPixel(event.pixel, (feature) => {
+      const row = feature.get('row')
+      if (sample.value && row.orders > 0) selectStation(row.id)
+      else detail.value = row
+      return true
+    }, { layerFilter: (layer) => layer === pointLayer, hitTolerance: 4 })
+  })
+  outlineLayer.getSource().once('addfeature', () => {
+    if (!area.value && sid.value == null) nextTick(locate)
+  })
+  req.get('/api/community/districts', { signal: lifecycle.signal })
+    .then((result) => {
+      boundaries.addFeatures(new GeoJSON().readFeatures(result, { featureProjection: 'EPSG:3857' }))
+      if (sid.value == null) nextTick(locate)
+    }).catch(() => {})
   load()
-  await (sample.value ? directory() : base())
-  await nextTick()
-  locate()
+  if (sample.value) directory()
+  else base()
 })
 onBeforeUnmount(() => {
   controller?.abort()
   lifecycle.abort()
   map?.dispose()
 })
-function line(values, scale) {
-  const max = scale || Math.max(1, ...values)
-  return values
-    .map((v, i) =>
-      [(i * 300) / Math.max(1, values.length - 1), 58 - (55 * v) / max].join(
-        ',',
-      ),
-    )
-    .join(' ')
-}
 </script>
+
 <template>
   <section class="supply">
-    <header>
-      <h1>充电设施供给分析</h1>
-      <button :aria-pressed="!sample" @click="sample = false">
-        全域设施供给</button
-      ><button :aria-pressed="sample" @click="sample = true">
-        样本站点运营
-      </button>
-    </header>
-    <div class="columns">
-      <aside>
-        <label
-          >行政区<select v-model="area">
-            <option value="">武汉市全域</option>
-            <option v-for="r in sample ? sampleAreas : rows">
-              {{ r.name }}
-            </option>
-          </select></label
-        >
-        <template v-if="sample"
-          ><label
-            >年份<select v-model="year">
-              <option :value="0">全部年份</option>
-              <option
-                v-for="y in ops?.years || (year ? [year] : [])"
-                :value="y"
-              >
-                {{ y }}
-              </option>
-            </select></label
-          >
-          <label
-            >日期类型<select v-model="calendar">
-              <option value="">全部日期</option>
-              <option v-for="v in ['工作日', '周末', '节假日']">{{ v }}</option>
-            </select></label
-          >
-          <p>节假日优先，调休上班日计入工作日。</p>
-          <template v-if="ops"
-            ><article>
-              订单总量<b>{{ fmt(ops.orders) }} 笔</b>
-            </article>
-            <article>
-              充电总量<b>{{ fmt(ops.energy) }} kWh</b>
-            </article>
-            <article>
-              可定位样本站点<b
-                >{{ sid == null ? ranked.length : Number(!!chosen) }} 个</b
-              >
-            </article>
-            <p>
-              成功关联 {{ ops.linked }} 笔 · 未关联
-              {{ ops.unmatched }} 笔（其中缺站点 ID {{ ops.missing_id }} 笔） ·
-              已关联但无法定位 {{ ops.unlocated }} 笔 · 缺时间
-              {{ ops.undated }} 笔 · 缺电量 {{ ops.orders - ops.measured }} 笔
-            </p></template
-          ></template
-        >
-        <template v-else-if="facilities"
-          ><article>
-            公共充电设施 POI<b>{{ fmt(visible.length) }} 个</b>
-          </article>
-          <article>
-            占全市名录<b
-              >{{
-                fmt(all.length ? (100 * visible.length) / all.length : null)
-              }}%</b
-            >
-          </article>
-          <article>
-            设施密度<b>{{ fmt(km ? visible.length / km : null) }} 个/km²</b>
-          </article>
-          <p>采用首页充电站 POI 筛选口径。</p></template
-        >
-        <p v-if="sample && catalogError">
-          {{ catalogError }} <button @click="directory">重试</button>
-        </p>
-        <p v-if="!sample && baseError">
-          {{ baseError }} <button @click="base">重试</button>
-        </p>
-        <p v-if="loading && sample">
-          正在读取或构建运营统计，首次加载需聚合历史订单…
-        </p>
-        <p v-if="error">{{ error }} <button @click="load">重试</button></p>
-        <p v-if="sample && ops && !ops.orders">当前范围无订单</p>
-      </aside>
-      <main>
-        <div ref="target" class="map"></div>
-        <div v-if="sample" class="switch">
-          <button
-            v-for="(name, k) in { orders: '订单量', energy: '充电量' }"
-            :aria-pressed="metric === k"
-            @click="metric = k"
-          >
-            {{ name }}
-          </button>
+    <AnalysisModuleToolbar v-if="active" :title="supplyTitle" :embedded="embedded">
+      <div class="analysis-workbench-nav"><AnalysisModeNav v-model="modes" :options="modeOptions" label="供给分析功能" /></div>
+    </AnalysisModuleToolbar>
+
+    <div ref="workspace" class="gis-workspace supply-workspace" :class="{ 'has-drawer': drawerOpen }"
+         :style="{ '--drawer-height': drawerHeight + '%' }">
+      <main class="gis-map">
+        <div ref="target" class="supply-map" aria-label="武汉市充电设施地图"></div>
+        <div class="supply-map-tools">
+          <span class="supply-map-scope">{{ area || '武汉市全域' }}</span>
+          <AnalysisModeNav v-if="sample" v-model="metric" :options="metrics" label="站点地图指标" />
         </div>
-        <div v-if="detail" class="info">
-          {{ detail.name }} · {{ detail.district }} ·
-          {{ detail.coordinates?.join(', ') }}
-          <button @click="detail = null">关闭</button>
+        <button type="button" class="supply-fit" aria-label="定位至当前范围" title="定位至当前范围" @click="locate">◎</button>
+        <div v-if="detail" class="supply-map-info" role="status">
+          <button type="button" aria-label="关闭设施详情" @click="detail = null">×</button>
+          <strong>{{ detail.name }}</strong><span>{{ detail.district }} · {{ detail.coordinates?.join(', ') }}</span>
+        </div>
+        <div class="supply-map-legend" aria-label="设施图例">
+          <span v-if="!sample"><img :src="chargerIcon" alt="" width="18" height="18">公共充电设施 POI</span>
+          <template v-else>
+            <span v-if="maxMetric > 0" class="sample-scale" :title="exact.format(maxMetric) + ' ' + unit">
+              <i :style="{ width: '7px', height: '7px', background: stationColors[metric] }"></i>
+              <i :style="{ width: '16px', height: '16px', background: stationColors[metric] }"></i>
+              <i :style="{ width: '26px', height: '26px', background: stationColors[metric] }"></i>
+              {{ compact(maxMetric) }} {{ unit }}
+            </span>
+            <span><i class="unmeasured-dot"></i>零值或暂无指标</span>
+          </template>
         </div>
       </main>
-      <aside>
-        <template v-if="!sample"
-          ><h2>行政区设施排名</h2>
-          <button @click="density = !density">
-            {{ density ? '按密度' : '按数量' }} ⇄</button
-          ><button class="row" v-for="r in rows" @click="area = r.name">
-            {{ r.name }} <b>{{ fmt(density ? r.density : r.count) }}</b>
-          </button></template
-        >
-        <template v-else-if="chosen"
-          ><h2>{{ chosen.name }}</h2>
-          <button @click="sid = null">清除站点选择</button>
-          <article>
-            日均充电量<b
-              >{{
-                fmt(ops.days && ops.measured ? ops.energy / ops.days : null)
-              }}
-              kWh</b
-            >
-          </article>
-          <article>
-            单均充电量<b
-              >{{ fmt(ops.measured ? ops.energy / ops.measured : null) }} kWh</b
-            >
-          </article>
-          <p>
-            按有电量记录的订单计算单均值。订单最活跃时段
-            {{ ops.hourly.indexOf(Math.max(...ops.hourly)) }} 时。
-          </p></template
-        >
-        <template v-else
-          ><h2>样本站点排名</h2>
-          <button class="row" v-for="r in ranked" @click="sid = r.id">
-            {{ r.name }} <b>{{ fmt(r[metric]) }} {{ unit }}</b>
-          </button></template
-        >
-      </aside>
+
+      <AnalysisFloatPanel title="分析设置" class="supply-filters">
+        <label>行政区
+          <select v-model="area">
+            <option value="">武汉市全域</option>
+            <option v-for="r in sample ? sampleAreas : rows" :key="r.name">{{ r.name }}</option>
+          </select>
+        </label>
+        <template v-if="sample">
+          <label>年份
+            <select v-model="year">
+              <option :value="0">全部年份</option>
+              <option v-for="y in ops?.years || (year ? [year] : [])" :key="y" :value="y">{{ y }}</option>
+            </select>
+          </label>
+          <label>日期类型
+            <select v-model="calendar">
+              <option value="">全部日期</option>
+              <option v-for="v in ['工作日', '周末', '节假日']" :key="v">{{ v }}</option>
+            </select>
+          </label>
+          <p class="analysis-note">节假日优先，调休上班日计入工作日。</p>
+        </template>
+        <p v-if="sample && catalogError" role="status">{{ catalogError }} <button type="button" @click="directory">重试</button></p>
+        <p v-if="!sample && baseError" role="status">{{ baseError }} <button type="button" @click="base">重试</button></p>
+      </AnalysisFloatPanel>
+
+      <AnalysisFloatPanel :title="sample ? '运营概览' : '分析概览'" side="right" class="supply-overview">
+        <dl class="supply-figures">
+          <div v-for="item in figures" :key="item.label">
+            <dt>{{ item.label }}</dt>
+            <dd :title="item.value == null ? '暂无数据' : exact.format(item.value) + ' ' + item.unit">
+              {{ sample ? compact(item.value) : fmt(item.value) }}<small v-if="item.value != null"> {{ item.unit }}</small>
+            </dd>
+          </div>
+        </dl>
+
+        <template v-if="sample">
+          <p v-if="loading" class="analysis-note" role="status">正在读取运营统计，首次加载需聚合历史订单…</p>
+          <p v-if="error" role="status">{{ error }} <button type="button" @click="load">重试</button></p>
+          <p v-if="ops && !ops.orders" class="analysis-note" role="status">当前范围无订单</p>
+          <p class="analysis-note">统计覆盖已接入的样本站点。全市选项汇总样本订单。</p>
+          <details v-if="ops" class="supply-quality">
+            <summary>数据详情</summary>
+            <dl>
+              <div><dt>成功关联</dt><dd>{{ fmt(ops.linked) }} 笔</dd></div>
+              <div><dt>未关联</dt><dd>{{ fmt(ops.unmatched) }} 笔</dd></div>
+              <div><dt>未关联中缺站点 ID</dt><dd>{{ fmt(ops.missing_id) }} 笔</dd></div>
+              <div><dt>已关联但无法定位</dt><dd>{{ fmt(ops.unlocated) }} 笔</dd></div>
+              <div><dt>缺少时间</dt><dd>{{ fmt(ops.undated) }} 笔</dd></div>
+              <div><dt>缺少电量</dt><dd>{{ fmt(ops.orders - ops.measured) }} 笔</dd></div>
+            </dl>
+          </details>
+          <section v-if="chosen" class="sample-selection">
+            <div class="statistics-heading"><h3>{{ chosen.name }}</h3><button type="button" @click="sid = null">清除站点选择</button></div>
+            <dl>
+              <div><dt>日均充电量</dt><dd>{{ fmt(ops.days && ops.measured ? ops.energy / ops.days : null) }} kWh</dd></div>
+              <div><dt>单均充电量</dt><dd>{{ fmt(ops.measured ? ops.energy / ops.measured : null) }} kWh</dd></div>
+            </dl>
+            <p class="analysis-note">单均值按有电量记录的订单计算。
+              <span v-if="ops.hourly.some((n) => n > 0)">最活跃时段 {{ ops.hourly.indexOf(Math.max(...ops.hourly)) }} 时。</span>
+            </p>
+          </section>
+        </template>
+        <p v-else class="analysis-note">沿用首页充电站 POI 筛选口径，按设施点位统计。</p>
+
+        <section class="supply-ranking">
+          <div class="statistics-heading">
+            <h3>{{ sample ? '样本站点排名' : '行政区设施排名' }}</h3>
+            <button v-if="!sample" type="button" :aria-pressed="density" @click="density = !density">
+              {{ density ? '按密度' : '按数量' }} ⇄
+            </button>
+            <small v-else>{{ metric === 'orders' ? '按订单量' : '按充电量' }}</small>
+          </div>
+          <AnalysisRankList :items="rankItems" :selected="sample ? sid : area"
+                            :unit="sample ? unit : density ? '个/km²' : '个'" @select="selectRank" />
+          <button v-if="!sample && facilities" type="button" class="table-entry" :aria-expanded="tableOpen"
+                  @click="tableOpen = !tableOpen">{{ tableOpen ? '收起完整统计表' : '展开完整统计表' }}</button>
+        </section>
+      </AnalysisFloatPanel>
+
+      <AnalysisBottomPanel v-if="!sample && tableOpen" v-model:open="tableOpen" v-model:height="drawerHeight"
+                           title="行政区设施统计">
+        <AnalysisDataTable :rows="facilityTable" :columns="tableColumns" label="行政区设施统计">
+          <template #row-label="{ row }">
+            <button type="button" :aria-pressed="area === row.name" @click="selectArea(row.name)">{{ row.name }}</button>
+          </template>
+          <template #count="{ row }">
+            <span class="table-count"><strong>{{ fmt(row.count) }}</strong><span class="analysis-bar" aria-hidden="true">
+              <i :style="{ width: 100 * safeRatio(row.count, maxCount) + '%' }"></i>
+            </span></span>
+          </template>
+          <template #km2="{ value }">{{ fmt(value) }}</template>
+          <template #density="{ value }">
+            <span v-if="value != null" class="density-value" :style="{ '--density-strength': .12 + .32 * safeRatio(value, maxDensity) }">{{ fmt(value) }}</span>
+            <span v-else>—</span>
+          </template>
+          <template #share="{ value }">{{ value == null ? '—' : fmt(value) + '%' }}</template>
+        </AnalysisDataTable>
+        <p class="analysis-note">密度按行政区面积计算，用于比较设施分布。</p>
+      </AnalysisBottomPanel>
+
+      <AnalysisBottomPanel v-if="sample" v-model:open="statsOpen" v-model:height="drawerHeight" title="运营统计">
+        <template #actions><AnalysisModeNav v-model="statsTab" :options="tabs" label="运营统计选项" /></template>
+        <SupplyOperationsStats v-if="ops" :data="ops" :tab="statsTab" :metric="metric" :year="year" :station="chosen" />
+        <p v-else class="analysis-empty">{{ loading ? '正在读取运营统计…' : '暂无可展示的运营统计。' }}</p>
+      </AnalysisBottomPanel>
     </div>
-    <section class="bottom" v-if="!sample && facilities">
-      <h2>行政区设施统计</h2>
-      <table>
-        <tr>
-          <th
-            v-for="s in [
-              '行政区',
-              '设施数量',
-              '面积 km²',
-              '密度 个/km²',
-              '占全市 %',
-            ]"
-          >
-            {{ s }}
-          </th>
-        </tr>
-        <tr
-          v-for="r in rows.filter((r) => !area || r.name === area)"
-          @click="area = r.name"
-        >
-          <td
-            v-for="v in [
-              r.name,
-              r.count,
-              fmt(r.km2),
-              fmt(r.density),
-              fmt(r.share),
-            ]"
-          >
-            {{ v }}
-          </td>
-        </tr>
-      </table>
-    </section>
-    <section class="bottom" v-if="sample && ops">
-      <div class="charts">
-        <section>
-          <h2>月度趋势 · {{ unit }}</h2>
-          <svg viewBox="0 0 300 62">
-            <polyline :points="line(ops.monthly.map((r) => r[metric]))" /></svg
-          ><small v-for="r in ops.monthly"
-            >{{ r.month }} · {{ fmt(r[metric]) }}　</small
-          >
-        </section>
-        <section>
-          <h2>订单发生规律 · 0 至 23 时</h2>
-          <svg viewBox="0 0 300 62">
-            <polyline :points="line(ops.hourly)" />
-          </svg>
-          <div v-for="(v, k) in ops.profiles">
-            {{ k
-            }}<svg viewBox="0 0 300 62">
-              <polyline
-                :points="
-                  line(v, Math.max(1, ...Object.values(ops.profiles).flat()))
-                "
-              />
-            </svg>
-          </div>
-        </section>
-        <section>
-          <h2>充电时长分布</h2>
-          <p v-for="(v, i) in ops.duration">
-            {{
-              ['不足30分钟', '30–60分钟', '1–2小时', '2小时及以上', '时长未知'][
-                i
-              ]
-            }}　{{ fmt(v) }} 笔
-          </p>
-        </section>
-        <section>
-          <h2>周内订单时段 · 0 至 23 时</h2>
-          <div class="heat" v-for="(row, i) in ops.matrix">
-            周{{ '一二三四五六日'[i]
-            }}<i
-              v-for="(v, h) in row"
-              :title="h + '时 ' + v + '笔'"
-              :style="{
-                opacity: 0.12 + (0.88 * v) / Math.max(1, ...ops.matrix.flat()),
-              }"
-            ></i>
-          </div>
-        </section>
-      </div>
-      <p v-if="chosen">
-        运营连续性 · {{ ops.period.join(' 至 ') }} · 所选日期类型共
-        {{ ops.days }} 天（日均分母），有订单 {{ ops.active }} 天，未观测到订单
-        {{ ops.days - ops.active }} 天。
-      </p>
-      <template v-else
-        ><h2>行政区月度统计 · {{ unit }}</h2>
-        <p v-for="(months, k) in ops.regional">
-          {{ k }}　<span v-for="m in months"
-            >{{ m.month }} · {{ fmt(m[metric]) }}　</span
-          >
-        </p></template
-      >
-    </section>
   </section>
 </template>
-<style scoped>
-.supply {
-  background: #081621;
-  color: #dfedf2;
-  height: 100dvh;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: clip;
-  padding: 15px;
-  font: 14px/1.5 system-ui;
-}
-.supply header,
-.switch,
-.row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-h1 {
-  font-size: 21px;
-  margin: 0 24px 0 0;
-}
-h2 {
-  font-size: 16px;
-}
-.columns {
-  display: grid;
-  grid-template-columns: 230px minmax(300px, 1fr) 280px;
-  gap: 12px;
-  margin: 14px 0;
-}
-.columns > *,
-.bottom {
-  background: #10222f;
-  border: 1px solid #284453;
-  border-radius: 9px;
-  padding: 16px;
-}
-.columns > * {
-  height: 54vh;
-  min-height: 420px;
-  min-width: 0;
-  overflow: hidden;
-}
-.columns aside { height:auto; overflow:visible; overflow-wrap:anywhere; }
-.columns main { position:sticky; top:0;
-  padding: 0;
-  background: #dce9e9;
-}
-.map {
-  height: 100%;
-}
-.switch,
-.info {
-  position: absolute;
-  right: 12px;
-  top: 12px;
-}
-.info {
-  top: auto;
-  bottom: 20px;
-  background: #123;
-  padding: 10px;
-}
-label,
-select,
-b {
-  display: block;
-}
-select,
-button {
-  background: #183542;
-  border: 1px solid #315363;
-  color: #dfedf2;
-  padding: 7px;
-  border-radius: 5px;
-  cursor: pointer;
-}
-select {
-  width: 100%;
-  margin-bottom: 10px;
-}
-button[aria-pressed='true'] {
-  background: #116e77;
-}
-.row {
-  width: 100%;
-  justify-content: space-between;
-  margin: 5px 0;
-}
-article {
-  padding: 12px;
-  margin-top: 9px;
-  background: #153440;
-  border-radius: 6px;
-}
-article b {
-  color: #64dfcf;
-  font-size: 21px;
-}
-p,
-small {
-  color: #adc5cd;
-}
-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-}
-td,
-th {
-  padding: 6px;
-  border-bottom: 1px solid #264251;
-}
-.charts {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-}
-.charts svg {
-  display: block;
-  width: 100%;
-  height: 46px;
-}
-.charts polyline {
-  stroke: #54d9c7;
-  stroke-width: 2;
-  fill: none;
-}
-.heat {
-  display: grid;
-  grid-template-columns: 34px repeat(24, 1fr);
-  gap: 1px;
-  margin: 3px 0;
-}
-.heat i {
-  background: #52dec3;
-}
-.supply header {
-  flex-wrap: wrap;
-}
-@media (max-width: 900px) {
-  .columns {
-    grid-template-columns: 1fr;
-  }
-  .charts {
-    grid-template-columns: 1fr 1fr;
-  }
-}
-.bottom { min-width:0; overflow-wrap:anywhere }
-:global(.analysis-shell:has(> .supply) > .analysis-tabs){position:static;transform:none;width:100%;overflow:auto}
-:global(.analysis-shell:has(> .supply)){height:100dvh;display:flex;flex-direction:column;overflow:hidden}
-.supply{flex:1}
-</style>

@@ -17,14 +17,17 @@ import {getSitingSchemes} from '../api/siting'
 import {groupAreas, simulate} from '../areaDemand'
 import {createTiandituLayers} from '../tianditu'
 import {createWuhanBoundaryLayer} from '../wuhan-boundary'
+import {chargerSymbol} from '../charger-symbol'
 
+defineProps({embedded: Boolean})
 const schemes = ref([]), selected = ref(null), sites = shallowRef([])
 const baseline = shallowRef(null), radius = ref(2000), capacity = ref(60)
 const busy = ref(true), error = ref('')
 const mode = ref('gain'), activeArea = ref(null), activeSite = shallowRef(null)
 const divider = ref(50)
-const page = ref(1), pageSize = 5
+const page = ref(1), pageSize = ref(11)
 const mapTarget = ref(null)
+const rankingList = ref(null)
 const lifetime = new AbortController()
 const coordinateFormat = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 1})
 const format = n => coordinateFormat.format(n)
@@ -50,8 +53,36 @@ const total = computed(() => rows.value.reduce((sum, row) => ({
 const changePercent = row => row.gap ? format(100 * row.gain / row.gap) + '%' : '—'
 const activeRow = computed(() => rowsById.value.get(activeArea.value))
 const visibleRows = computed(() => rows.value.filter(row => row.gain > 0))
-const pages = computed(() => Math.max(1, Math.ceil(visibleRows.value.length / pageSize)))
-const pageRows = computed(() => visibleRows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const pageStart = computed(() => (page.value - 1) * pageSize.value)
+const pages = computed(() => Math.max(1, Math.ceil(visibleRows.value.length / pageSize.value)))
+const pageRows = computed(() => visibleRows.value.slice(pageStart.value, pageStart.value + pageSize.value))
+
+function resizeRanking() {
+  const list = rankingList.value
+  if (!list?.clientHeight) return
+  const header = list.querySelector('.ranking-labels')
+  const rowHeight = parseFloat(getComputedStyle(list).getPropertyValue('--ranking-row-height'))
+  const count = Math.floor((list.clientHeight - header.offsetHeight) / rowHeight)
+  const nextSize = Math.max(10, Math.min(count, 24))
+  if (nextSize === pageSize.value) return
+  const selectedIndex = visibleRows.value.findIndex(row => row.id === activeArea.value)
+  const start = pageStart.value
+  const anchor = selectedIndex >= start && selectedIndex < start + pageSize.value ? selectedIndex : start
+  pageSize.value = nextSize
+  page.value = Math.min(pages.value, Math.floor(anchor / nextSize) + 1)
+  if (anchor === selectedIndex) nextTick(revealSelectedRow)
+}
+
+function revealSelectedRow() {
+  const list = rankingList.value
+  const row = list?.querySelector('[aria-pressed="true"]')
+  if (!row) return
+  const bounds = row.getBoundingClientRect()
+  const header = list.querySelector('.ranking-labels').getBoundingClientRect()
+  const bottom = list.getBoundingClientRect().bottom
+  if (bounds.top < header.bottom) list.scrollTop += bounds.top - header.bottom
+  else if (bounds.bottom > bottom) list.scrollTop += bounds.bottom - bottom
+}
 
 const gapScale = {
   breaks: [25, 100, 300],
@@ -70,26 +101,10 @@ const radiusSource = new VectorSource()
 const rankSource = new VectorSource()
 const readGeoJSON = new GeoJSON()
 const areaStyles = new Map()
-function chargerSymbol(background, outline) {
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = 48
-  const context = canvas.getContext('2d')
-  context.scale(2, 2)
-  context.beginPath()
-  context.arc(12, 12, 10, 0, 2 * Math.PI)
-  context.fillStyle = background
-  context.fill()
-  context.strokeStyle = outline
-  context.lineWidth = 2
-  context.stroke()
-  context.fillStyle = '#fff'
-  context.fill(new Path2D('M13.6 3.7 L6.9 13 h4.4 l-1.1 7.3 6.9-10 h-4.6 z'))
-  return canvas.toDataURL()
-}
-const chargerIcon = chargerSymbol('#139f47', '#fff')
+const chargerIcon = chargerSymbol()
 const selectedChargerIcon = chargerSymbol('#087735', '#ffe281')
-const siteStyle = new Style({image: new Icon({src: chargerIcon, width: 19, height: 19})})
-const activeSiteStyle = new Style({image: new Icon({src: selectedChargerIcon, width: 27, height: 27})})
+const siteStyle = new Style({image: new Icon({src: chargerIcon, width: 15, height: 15})})
+const activeSiteStyle = new Style({zIndex: 1, image: new Icon({src: selectedChargerIcon, width: 24, height: 24})})
 function createAreaLayer(metric, scale) {
   return new VectorLayer({source: areaSource, style(feature) {
     const id = feature.getId()
@@ -135,7 +150,7 @@ const rankLayer = new VectorLayer({
     const active = feature.get('areaId') === activeArea.value
     const rank = feature.get('rank')
     return new Style({
-      zIndex: active ? pageSize + 1 : pageSize - (rank - 1) % pageSize,
+      zIndex: active ? 1 : -rank,
       image: new Circle({
         radius: active ? 17 : 13,
         fill: new Fill({color: active ? '#c5ef84' : '#102e29'}),
@@ -148,7 +163,12 @@ const rankLayer = new VectorLayer({
     })
   },
 })
-let map
+let map, mapResizeObserver
+const rankingResizeObserver = new ResizeObserver(resizeRanking)
+watch(rankingList, (list, previous) => {
+  if (previous) rankingResizeObserver.unobserve(previous)
+  if (list) rankingResizeObserver.observe(list)
+}, {flush: 'post'})
 
 function paintRanks() {
   rankSource.clear()
@@ -161,7 +181,7 @@ function paintRanks() {
     rankSource.addFeature(new Feature({
       geometry: new Point(point.slice(0, 2)),
       areaId: row.id,
-      rank: (page.value - 1) * pageSize + index + 1,
+      rank: pageStart.value + index + 1,
     }))
   })
 }
@@ -225,7 +245,10 @@ function chooseArea(id, zoom = false) {
   activeSite.value = null
   activeArea.value = id
   const index = visibleRows.value.findIndex(row => row.id === id)
-  if (index >= 0) page.value = Math.floor(index / pageSize) + 1
+  if (index >= 0) {
+    page.value = Math.floor(index / pageSize.value) + 1
+    nextTick(revealSelectedRow)
+  }
   if (zoom) {
     const feature = areaSource.getFeatureById(id)
     if (feature) map.getView().fit(feature.getGeometry().getExtent(), {
@@ -268,6 +291,7 @@ watch(mode, showMode)
 watch([rowsById, activeArea], () => thematicLayers.forEach(layer => layer.changed()))
 watch(activeArea, () => rankLayer.changed())
 watch(pageRows, paintRanks)
+watch(page, () => { if (rankingList.value) rankingList.value.scrollTop = 0 })
 watch(divider, () => map?.render())
 watch([activeSite, radius, valid], () => {
   radiusSource.clear()
@@ -280,7 +304,7 @@ watch([activeSite, radius, valid], () => {
 })
 watch(rows, () => {
   const index = visibleRows.value.findIndex(row => row.id === activeArea.value)
-  page.value = index < 0 ? 1 : Math.floor(index / pageSize) + 1
+  page.value = index < 0 ? 1 : Math.floor(index / pageSize.value) + 1
 })
 
 async function loadSites() {
@@ -366,22 +390,26 @@ onMounted(() => {
     view: new View({center: fromLonLat([114.3, 30.62]), zoom: 9}),
   })
   map.on('singleclick', mapClick)
+  mapResizeObserver = new ResizeObserver(() => map.updateSize())
+  mapResizeObserver.observe(mapTarget.value)
   initialize()
 })
 onBeforeUnmount(() => {
   lifetime.abort()
+  mapResizeObserver?.disconnect()
+  rankingResizeObserver.disconnect()
   map?.setTarget(undefined)
 })
 </script>
 
 <template>
-  <main class="simulation">
+  <main class="simulation" :class="{'is-embedded': embedded}">
     <header class="simulation-header">
       <div>
         <h1>增站前后需求对比</h1>
         <p v-if="baseline">武汉全域基准 · {{baselineDate}}</p>
       </div>
-      <div class="controls">
+      <div class="controls" role="group" aria-label="模拟参数">
         <label class="scheme-field">实施方案
           <select v-model="selected" :disabled="busy || !schemes.length" @change="loadSites">
             <option v-if="!schemes.length" :value="null">暂无可用方案</option>
@@ -403,17 +431,17 @@ onBeforeUnmount(() => {
         <div><strong>{{format(total.gain)}}</strong><small>次/天</small></div>
       </article>
       <article>
-        <span>全市缺口减少</span>
+        <span>全市缺口降幅</span>
         <div><strong>{{changePercent(total)}}</strong><small>{{format(total.gap)}} → {{format(total.after)}} 次/天</small></div>
       </article>
       <article>
-        <span>有改善的片区</span>
+        <span>改善片区数量</span>
         <div><strong>{{format(visibleRows.length)}}</strong><small>个 · {{format(sites.length)}} 座新增站点</small></div>
       </article>
     </section>
 
     <div class="workspace">
-      <section class="map-panel" :class="{'is-comparing': mode === 'compare' && rows.length}" aria-label="增站方案模拟地图">
+      <section class="map-panel" aria-label="增站方案模拟地图">
         <div ref="mapTarget" class="map"></div>
         <div class="map-toolbar">
           <div class="map-modes" role="group" aria-label="地图展示指标">
@@ -439,7 +467,7 @@ onBeforeUnmount(() => {
               <i :style="{background: legend.colors[index]}"></i>{{label}}
             </span>
           </div>
-          <div class="legend-site"><img :src="chargerIcon" alt="" width="19" height="19">新增站点</div>
+          <div class="legend-site"><img :src="chargerIcon" alt="" width="17" height="17">新增站点</div>
         </div>
         <div v-if="busy || error || !valid" class="map-message" :role="error || !valid ? 'alert' : 'status'">
           <template v-if="busy">正在读取方案和全市供需网格…</template>
@@ -478,28 +506,40 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <section v-if="rows.length" class="ranking">
-          <div class="section-heading">
-            <h2>改善片区</h2>
+        <section class="ranking" aria-labelledby="simulation-ranking-title">
+          <div class="ranking-heading">
+            <div class="section-heading">
+              <h2 id="simulation-ranking-title">改善片区排名</h2>
+              <span v-if="rows.length" class="ranking-count">{{format(visibleRows.length)}} 个</span>
+            </div>
+            <p class="ranking-caption">按需求缺口减少量排序，点击片区定位地图</p>
           </div>
-          <p class="ranking-caption">按减少的缺口量排序，点击定位地图</p>
-          <div class="ranking-labels"><span>片区</span><span>少缺（次/天）</span><span>缺口降幅</span></div>
-          <button v-for="(row, index) in pageRows" :key="row.id" type="button" class="area-row"
-                  :aria-pressed="activeArea === row.id" @click="chooseArea(row.id, true)">
-            <span class="ranked-area"><i>{{(page - 1) * pageSize + index + 1}}</i>{{row.id}}</span>
-            <b>{{format(row.gain)}}</b><span>{{changePercent(row)}}</span>
-          </button>
-          <p v-if="!pageRows.length">当前参数下没有片区的缺口减少。</p>
-          <div v-if="pages > 1" class="pagination">
-            <button type="button" :disabled="page === 1" @click="page--">上一页</button>
-            <span>{{page}} / {{pages}} 页</span>
-            <button type="button" :disabled="page === pages" @click="page++">下一页</button>
+          <div ref="rankingList" class="ranking-list" tabindex="0" aria-label="片区排名列表">
+            <div class="ranking-labels"><span>片区</span><span>缺口减少量 <small>次/天</small></span><span>缺口降幅</span></div>
+            <button v-for="(row, index) in pageRows" :key="row.id" type="button" class="area-row"
+                    :aria-pressed="activeArea === row.id" @click="chooseArea(row.id, true)">
+              <span class="ranked-area"><i>{{pageStart + index + 1}}</i>{{row.id}}</span>
+              <b>{{format(row.gain)}}</b>
+              <span class="area-change">{{changePercent(row)}}
+                <span class="change-track" aria-hidden="true">
+                  <i :style="{width: (row.gap ? 100 * row.gain / row.gap : 0) + '%'}"></i>
+                </span>
+              </span>
+            </button>
+            <p v-if="!pageRows.length" class="ranking-empty">{{busy ? '正在加载模拟结果…' : rows.length ? '当前参数下没有片区的缺口减少。' : '暂无可展示的模拟结果。'}}</p>
           </div>
         </section>
-        <details v-if="baseline" class="assumptions">
-          <summary>计算口径</summary>
-          <p>可评估网格的公共需求为 {{rows.length ? format(total.demand) : '—'}} 次/天。排除 {{format(baseline.excluded)}} 个数据不足的陆地网格。总需求与原有站点服务量固定，新增容量按站点至网格中心的直线距离从近到远分配。模拟结果未重新计算路网通行时间。</p>
-        </details>
+        <footer v-if="baseline" class="ranking-footer">
+          <div v-if="visibleRows.length" class="pagination" aria-label="片区排名分页">
+            <button type="button" :disabled="page === 1" @click="page--">上一页</button>
+            <span aria-live="polite">{{page}} / {{pages}} 页</span>
+            <button type="button" :disabled="page === pages" @click="page++">下一页</button>
+          </div>
+          <details class="assumptions">
+            <summary>计算口径</summary>
+            <p>可评估网格的公共需求为 {{rows.length ? format(total.demand) : '—'}} 次/天。排除 {{format(baseline.excluded)}} 个数据不足的陆地网格。总需求与原有站点服务量固定，新增容量按站点至网格中心的直线距离从近到远分配。模拟结果未重新计算路网通行时间。</p>
+          </details>
+        </footer>
       </aside>
     </div>
   </main>
@@ -509,10 +549,10 @@ onBeforeUnmount(() => {
 .simulation {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   height: 100dvh;
   min-height: 0;
-  padding: 16px clamp(12px, 2vw, 28px);
+  padding: 12px clamp(12px, 1.5vw, 24px) 14px;
   box-sizing: border-box;
   color: var(--workspace-text);
   background: var(--workspace-bg);
@@ -521,7 +561,7 @@ onBeforeUnmount(() => {
 }
 .simulation * { box-sizing: border-box; }
 h1, h2, p { margin: 0; }
-h1 { font-size: clamp(18px, 2vw, 24px); }
+h1 { font-size: clamp(18px, 2vw, 22px); font-weight: 700; }
 h2 { font-size: 14px; }
 p, small, label { color: var(--workspace-text-soft); }
 p { line-height: 1.55; }
@@ -538,16 +578,17 @@ button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
 .simulation-header {
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.65fr);
-  align-items: center;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, 640px);
+  align-items: end;
   gap: 18px;
 }
 .simulation-header p { margin-top: 4px; }
-.controls { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; }
-.controls label { display: grid; gap: 4px; min-width: 0; }
-.controls select, .controls input { width: 100%; min-width: 0; height: 34px; padding: 5px 9px; }
+.controls { display: grid; grid-template-columns: minmax(0, 1fr) repeat(2, minmax(132px, .5fr)); gap: 10px; }
+.controls label { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
+.controls select, .controls input { width: 100%; min-width: 0; height: 36px; padding: 5px 10px; font-size: 14px; }
+.controls select { text-overflow: ellipsis; }
 
-.metrics { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr); gap: 10px; }
+.metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .metrics article {
   min-width: 0;
   display: grid;
@@ -558,9 +599,10 @@ button:disabled { opacity: .45; cursor: default; }
   border: 1px solid var(--workspace-line);
   background: var(--workspace-surface);
 }
-.metrics span { color: var(--workspace-text-soft); }
-.metrics strong { font-size: clamp(17px, 2vw, 26px); }
-.metrics small { margin-left: 5px; white-space: nowrap; }
+.metrics span { color: var(--workspace-text-soft); font-size: 14px; }
+.metrics article > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.metrics strong { font-size: 30px; line-height: 1.12; }
+.metrics small { font-size: 12px; }
 .metrics .gain { background: #102e32; border-color: #266168; }
 .gain strong, .change strong, .area-row b { color: #6de0bf; }
 .metrics strong, .change strong, .comparison-row b, .area-row { font-variant-numeric: tabular-nums; }
@@ -569,13 +611,13 @@ button:disabled { opacity: .45; cursor: default; }
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 350px);
+  grid-template-columns: minmax(0, 1fr) max(280px, 23%);
   gap: 12px;
 }
 .map-panel, .details {
   min-height: 0;
   border: 1px solid var(--workspace-line);
-  border-radius: 10px;
+  border-radius: 8px;
 }
 .map-panel { position: relative; overflow: hidden; background: #e9eeea; }
 .map { position: absolute; inset: 0; }
@@ -599,11 +641,13 @@ button:disabled { opacity: .45; cursor: default; }
   box-shadow: 0 3px 12px #03152442;
 }
 .map-modes { display: flex; flex-wrap: wrap; padding: 3px; gap: 2px; }
+.map-modes button, .map-fit { min-height: 34px; padding: 5px 11px; font-size: 13px; font-weight: 600; border-radius: 6px; }
 .map-modes button { background: transparent; border-color: transparent; }
 .map-modes button[aria-pressed=true] { color: #a3f6e6; background: #23525b; }
-.map-fit { white-space: nowrap; padding: 8px 10px; }
-.map-panel :deep(.ol-zoom) { top: 56px; left: auto; right: 12px; }
-.map-panel.is-comparing :deep(.ol-zoom) { top: 110px; }
+.map-fit { white-space: nowrap; }
+.map-panel :deep(.ol-zoom) { top: auto; left: auto; right: 12px; bottom: 35px; background: #101f2e; }
+.map-panel :deep(.ol-zoom button) { width: 28px; height: 28px; background: #172d3d; color: #eaf5f9; }
+.map-panel :deep(.ol-zoom button:hover) { background: #23525b; }
 .map-toolbar { z-index: 2; }
 .map-compare { position: absolute; inset: 0; pointer-events: none; }
 .map-divider {
@@ -634,10 +678,10 @@ button:disabled { opacity: .45; cursor: default; }
 .compare-before, .compare-after { position: absolute; bottom: 0; }
 .compare-before { left: 12px; }
 .compare-after { right: 12px; }
-.legend { position: absolute; bottom: 15px; left: 12px; padding: 10px 12px; max-width: calc(100% - 24px); }
+.legend { position: absolute; bottom: 28px; left: 12px; padding: 8px 10px; max-width: calc(100% - 62px); }
 .legend h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 13px; }
 .legend h2 small { font-weight: 400; }
-.legend-scale { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 10px 0; font-size: 11px; }
+.legend-scale { display: flex; flex-wrap: wrap; gap: 5px 10px; margin: 6px 0; font-size: 12px; }
 .legend-scale span { display: inline-flex; gap: 4px; align-items: center; }
 .legend-scale i { width: 12px; height: 10px; border-radius: 2px; }
 .legend-site { display: flex; gap: 7px; align-items: center; font-size: 12px; }
@@ -653,13 +697,14 @@ button:disabled { opacity: .45; cursor: default; }
 }
 .map-message button { margin: 4px 0 0 4px; }
 
-.details { overflow: auto; background: var(--workspace-surface); scrollbar-width: thin; }
-.details section, .assumptions { padding: 13px 14px; border-bottom: 1px solid var(--workspace-line); }
+.details { min-width: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--workspace-surface); }
+.site-detail, .comparison { flex: none; padding: 10px 12px; border-bottom: 1px solid var(--workspace-line); }
+.site-detail h2 { overflow-wrap: anywhere; }
 .section-heading, .change, .pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .site-detail { background: #122c38; }
 .site-detail p { margin-top: 7px; }
-.change { justify-content: flex-start; align-items: baseline; margin: 7px 0 10px; }
-.change strong { font-size: 25px; }
+.change { justify-content: flex-start; align-items: baseline; margin: 4px 0 6px; }
+.change strong { font-size: 22px; }
 .change span { color: var(--workspace-text-soft); font-size: 12px; }
 .comparison-row {
   display: grid;
@@ -673,31 +718,60 @@ button:disabled { opacity: .45; cursor: default; }
 .comparison-row i { display: block; height: 100%; border-radius: inherit; background: #e8996a; }
 .comparison-row.after i { background: #46c7aa; }
 .comparison-row b { text-align: right; }
-.ranking-caption { margin: 5px 0 8px; font-size: 12px; }
+.ranking { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.ranking-heading { flex: none; padding: 12px 12px 8px; }
+.ranking-heading h2 { font-size: 18px; font-weight: 700; }
+.ranking-count { color: var(--workspace-text-soft); font-size: 13px; white-space: nowrap; }
+.ranking-caption { margin-top: 4px; font-size: 12px; }
+.ranking-list {
+  --ranking-row-height: 46px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+.ranking-list:focus-visible { outline-offset: -2px; }
 .ranking-labels, .area-row {
   display: grid;
-  grid-template-columns: 1fr .9fr 1fr;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, .75fr);
+  gap: 5px;
   align-items: center;
   text-align: right;
-  padding: 6px 8px;
+  padding: 6px 12px;
 }
-.ranking-labels { font-size: 11px; color: var(--workspace-text-soft); }
+.ranking-labels {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  background: #142837;
+  border-block: 1px solid var(--workspace-line);
+  font-size: 13px;
+  color: var(--workspace-text-soft);
+}
+.ranking-labels small { display: block; font-size: 11px; }
 .area-row {
   width: 100%;
+  min-height: var(--ranking-row-height);
+  font-size: 14px;
   border-color: transparent;
   border-bottom-color: var(--workspace-line);
   border-radius: 0;
   background: transparent;
 }
+.area-row b { font-size: 16px; }
+.area-row:hover:not(:disabled) { background: #142d3a; border-color: transparent; border-bottom-color: var(--workspace-line); }
+.area-row:focus-visible { outline-offset: -2px; }
 .ranking-labels span:first-child, .area-row span:first-child { text-align: left; }
 .area-row[aria-pressed=true] { border-color: #44897f; background: #173c40; border-radius: 5px; }
 .ranked-area { display: inline-flex; align-items: center; gap: 5px; }
 .ranked-area i {
   display: grid;
   place-items: center;
-  min-width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
+  flex: none;
   padding-inline: 3px;
   border-radius: 50%;
   background: #25493d;
@@ -705,21 +779,34 @@ button:disabled { opacity: .45; cursor: default; }
   font: 650 10px system-ui;
 }
 .area-row[aria-pressed=true] .ranked-area i { background: #c5ef84; color: #102e29; }
-.pagination { margin-top: 10px; font-size: 12px; color: var(--workspace-text-soft); }
-.assumptions summary { cursor: pointer; color: var(--workspace-text-soft); }
-.assumptions p { margin-top: 7px; font-size: 12px; }
+.area-change { display: grid; justify-items: end; gap: 3px; }
+.change-track { width: min(100%, 60px); height: 3px; overflow: hidden; border-radius: 3px; background: #2a424f; }
+.change-track i { display: block; height: 100%; background: #64bfaa; }
+.ranking-empty { padding: 12px; }
+.ranking-footer { flex: none; border-top: 1px solid var(--workspace-line); }
+.pagination { justify-content: flex-start; padding: 7px 10px; font-size: 12px; color: var(--workspace-text-soft); }
+.pagination span { white-space: nowrap; }
+.pagination button { white-space: nowrap; }
+.assumptions { padding: 0 12px; border-top: 1px solid var(--workspace-line); }
+.assumptions summary { padding: 9px 0; cursor: pointer; color: var(--workspace-text-soft); }
+.assumptions p { max-height: 90px; overflow: auto; margin-bottom: 8px; font-size: 12px; }
+.is-embedded .ranking-footer { padding-right: 76px; }
+.is-embedded .assumptions { min-height: 35px; }
 
 @media (max-width: 860px), (max-height: 620px) {
   .simulation { overflow-y: auto; }
-  .workspace { flex: none; min-height: 470px; }
+  .workspace { flex: 1 0 440px; }
+  .ranking-list { --ranking-row-height: 42px; }
 }
 @media (max-width: 720px) {
   .simulation-header, .workspace { grid-template-columns: 1fr; }
+  .workspace { flex: none; }
   .simulation-header { gap: 9px; }
-  .map-panel { min-height: 420px; height: 58dvh; }
-  .details { overflow: visible; }
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .metrics article:first-child { grid-column: 1 / -1; }
+  .map-panel { min-height: 320px; height: 56dvh; }
+  .details { height: clamp(380px, 68dvh, 650px); }
+  .metrics article { padding-inline: 8px; }
+  .metrics strong { font-size: clamp(21px, 5vw, 30px); }
+  .metrics span { font-size: 13px; }
 }
 @media (max-width: 460px) {
   .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }

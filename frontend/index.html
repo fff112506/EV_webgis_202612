@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>城市充电基础设施决策平台</title>
     <link rel="stylesheet" href="/workspace-theme.css">
-    <link rel="stylesheet" href="/style.css?v=station-map-2">
+    <link rel="stylesheet" href="/src/portal.css">
 </head>
 <body>
     <svg class="nav-icon-defs" aria-hidden="true" focusable="false">
@@ -76,9 +76,9 @@
                     <span class="menu-label">充电服务时空智能感知分析</span><span class="menu-caret" aria-hidden="true">▼</span>
                 </button>
                 <div id="dropdown-sense" class="dropdown-content">
-                    <a href="#" onclick="openChargingModule('hotspot'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>充电需求分析</span></a>
-                    <a href="#" onclick="openChargingModule('supply'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>充电设施供给分析</span></a>
-                    <a href="#" onclick="openChargingModule('coverage'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>充电设施空间可达性分析</span></a>
+                    <a href="?view=hotspot" data-analysis-module="hotspot" onclick="return openAnalysisLink(event)"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>充电需求分析</span></a>
+                    <a href="?view=supply" data-analysis-module="supply" onclick="return openAnalysisLink(event)"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>充电设施供给分析</span></a>
+                    <a href="?view=coverage" data-analysis-module="coverage" onclick="return openAnalysisLink(event)"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>充电设施空间可达性分析</span></a>
                 </div>
             </div>
             <div class="dropdown">
@@ -144,17 +144,16 @@
     </aside>
 
     <section id="charging-module" class="charging-module" aria-hidden="true">
-        <header class="charging-module-bar">
-            <div>
-                <strong id="charging-module-title">充电需求分析</strong>
-                <button hidden id="back-operations" class="storage-view-btn" onclick="openOperationsModule()">返回运营效能</button>
-                <span id="demand-switch"  hidden>
-                    <button onclick="openChargingModule('orders')">每日订单分布</button>
-                    <button onclick="openChargingModule('hotspot')">充电需求分析</button>
-                </span>
-                <span id="charging-module-status"  class="charging-module-status">正在连接分析服务...</span>
+        <header class="charging-module-bar platform-module-header">
+            <div class="platform-heading-copy">
+                <h1 id="charging-module-title">充电需求分析</h1>
+                <button hidden id="back-operations" class="storage-view-btn" onclick="returnToOperations()">返回运营效能</button>
+                <span id="charging-module-status" class="charging-module-status">正在连接分析服务...</span>
             </div>
-            <button class="charging-module-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
+            <div class="platform-heading-actions">
+                <div id="charging-module-tools" class="charging-module-tools"></div>
+                <button class="charging-module-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
+            </div>
         </header>
         <iframe
             id="charging-module-frame"
@@ -384,13 +383,14 @@
     </section>
 
     <section id="data-input-module" class="data-input-module" aria-hidden="true">
-        <header class="data-input-header">
-            <div>
-                <span class="data-input-eyebrow">CHARGING ASSET ENTRY</span>
+        <header class="data-input-header platform-module-header">
+            <div class="platform-heading-copy">
                 <h1>充电设施数据输入管理</h1>
                 <span id="data-input-status" role="status" class="data-input-status">录入充电站及充电桩基础信息</span>
             </div>
-            <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()" style="width:auto;padding:0 12px;font-size:14px">返回首页</button>
+            <div class="platform-heading-actions">
+                <button class="platform-header-button" type="button" onclick="showHome()">返回首页</button>
+            </div>
         </header>
         <div class="data-input-layout">
             <aside class="data-input-form-panel">
@@ -484,15 +484,14 @@
     </section>
 
     <section id="storage-module" class="storage-module" aria-hidden="true">
-        <header class="storage-header">
-            <div>
-                <span class="storage-eyebrow">SCENARIO ARCHIVE</span>
+        <header class="storage-header platform-module-header">
+            <div class="platform-heading-copy">
                 <h1>数据存储管理</h1>
                 <span id="storage-status" class="storage-status">选择历史报告查看详情</span>
             </div>
-            <div class="storage-header-actions">
+            <div class="platform-heading-actions">
                 <button id="storage-refresh" class="storage-icon-btn" type="button" title="刷新报告" aria-label="刷新报告">&#8635;</button>
-                <button class="storage-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()" style="width:auto;padding:0 12px;font-size:14px">返回首页</button>
+                <button class="platform-header-button" type="button" onclick="showHome()">返回首页</button>
             </div>
         </header>
         <div class="storage-layout">
@@ -583,7 +582,6 @@
         </nav>
         <div class="selection-sidebar-body">
             <section class="scheme-guide-panel" data-guide-panel="1">
-                <span class="scheme-guide-kicker">STEP 01 / SCHEME</span>
                 <h3>方案基本信息</h3>
                 <p class="scheme-guide-intro">结合估算需求和规划参数，筛选值得进一步核查的点位。</p>
                 <div class="scheme-guide-field">
@@ -608,12 +606,20 @@
                 </div>
                 <div class="scheme-guide-field">
                     <label for="scheme_objective">规划目标</label>
-                    <textarea id="scheme_objective" rows="3" maxlength="180" placeholder="例如：补足服务盲区，兼顾建设成本与覆盖效率"></textarea>
+                    <textarea id="scheme_objective" rows="5" maxlength="180" placeholder="例如：补足服务盲区，兼顾建设成本与覆盖效率"></textarea>
                 </div>
+                <section class="scheme-draft-summary" aria-labelledby="scheme-draft-heading">
+                    <h4 id="scheme-draft-heading">方案摘要</h4>
+                    <dl>
+                        <div><dt>规划区域</dt><dd id="scheme-draft-region"></dd></div>
+                        <div><dt>规划周期</dt><dd id="scheme-draft-period"></dd></div>
+                        <div><dt>配置进度</dt><dd id="scheme-draft-status"></dd></div>
+                    </dl>
+                    <p>规划区域用于地图定位与报告记录。</p>
+                </section>
             </section>
 
             <section class="scheme-guide-panel" data-guide-panel="2" hidden>
-                <span class="scheme-guide-kicker">STEP 02 / DATA</span>
                 <h3>数据准备</h3>
                 <p class="scheme-guide-intro">确认当前数据底座，必要时进入数据管理补充或核对记录。</p>
                 <div class="scheme-guide-status-list">
@@ -628,7 +634,6 @@
             </section>
 
             <section class="scheme-guide-panel" data-guide-panel="3" hidden>
-                <span class="scheme-guide-kicker">STEP 03 / ANALYSIS</span>
                 <h3>需求与缺口研判</h3>
                 <p class="scheme-guide-intro">按需查看已有分析，访问状态会保留在当前方案草稿中。</p>
                 <div class="scheme-guide-action-list scheme-guide-analysis-list">
@@ -644,7 +649,6 @@
             </section>
 
             <section class="scheme-guide-panel" data-guide-panel="4" hidden>
-                <span class="scheme-guide-kicker">STEP 04 / CONFIGURATION</span>
                 <h3>候选点与规划参数</h3>
                 <div class="selection-section scheme-guide-config-section">
                 <h3>候选点生成方式</h3>
@@ -663,26 +667,26 @@
             </div>
             <div id="panel-grid" class="mode-tip" style="display:none;">👉 候选区域默认为整个武汉市，系统将自动划分 500m 网格进行评估。</div>
             <div id="panel-manual" class="mode-tip" style="display:none;">
-                👉 提示：请直接在左侧地图上点击打点。<br>
+                👉 提示：在地图上点击添加候选点。<br>
                 <span style="color:#ffcc00; display:block; margin-top:5px;">点击已经打好的点即可将其删除。</span>
-                <button id="clearManualBtn" class="submit-btn" style="background:#ff4d4f; margin-top:10px;">清空全部打点</button>
+                <button id="clearManualBtn" class="submit-btn" >清空全部打点</button>
             </div>
             <div id="panel-upload" class="mode-tip" style="display:none;">
                 <input type="file" id="upload_file" accept=".csv" style="width:100%; margin-bottom:10px; color:#fff;">
                 <div id="upload_preview_area" style="display:none;">
                     <p id="upload_point_count" style="color:#00E5FF; margin-bottom:10px; font-weight:bold;"></p>
                     <button id="btnPreviewCsv" class="submit-btn" style="margin-bottom:5px;">地图预览</button>
-                    <button id="btnDeleteCsv" class="submit-btn" style="background:#ff4d4f;">删除重传</button>
+                    <button id="btnDeleteCsv" class="submit-btn" >删除重传</button>
                 </div>
             </div>
                 </div>
 
                 <div class="selection-section scheme-guide-config-section">
                 <h3>规划参数</h3>
-            <div class="form-group"><label>建设预算(万):</label><input type="number" id="budget" value="2000"></div>
-            <div class="form-group"><label>覆盖偏好(覆盖 vs 经济):</label><input type="range" id="w_coverage" min="0" max="100" value="60"></div>
-            <div class="form-group"><label>最小站距(m):</label><input type="number" id="min_spacing" value="800"></div>
-            <div class="form-group"><label>最大绕行容忍(km):</label><input type="number" id="max_dist" value="3.0"></div>
+            <div class="form-group"><label for="budget">建设预算（万元）</label><input type="number" id="budget" value="2000"></div>
+            <div class="form-group"><label for="w_coverage">覆盖与经济偏好</label><input type="range" id="w_coverage" min="0" max="100" value="60"></div>
+            <div class="form-group"><label for="min_spacing">最小站距（米）</label><input type="number" id="min_spacing" value="800"></div>
+            <div class="form-group"><label for="max_dist">最大绕行容忍（公里）</label><input type="number" id="max_dist" value="3.0"></div>
             
             <input type="hidden" id="avg_time" value="60">
             <input type="hidden" id="grid_limit" value="800">
@@ -690,7 +694,6 @@
             </section>
 
             <section class="scheme-guide-panel" data-guide-panel="5" hidden>
-                <span class="scheme-guide-kicker">STEP 05 / SIMULATION</span>
                 <h3>算法选择与推演</h3>
                 <div id="scheme-guide-summary" class="scheme-guide-summary"></div>
                 <div class="selection-section scheme-guide-config-section">
@@ -705,7 +708,7 @@
                     <label><input type="checkbox" value="sa"> SA 模拟退火智能搜索</label>
                 </div>
             </div>
-            <button id="calcBtn" class="submit-btn" style="background:#E53935; margin-top:5px;">开始推演</button>
+            <button id="calcBtn" class="submit-btn" >开始推演</button>
                 </div>
             </section>
         </div>
@@ -724,8 +727,9 @@
             <div>
                 <h2>推演结果图层</h2>
             </div>
-            <strong id="result-map-count">0</strong>
+            <button id="result-map-toggle" class="siting-button" type="button" aria-controls="result-map-content" aria-expanded="true">收起</button>
         </header>
+        <div id="result-map-content" class="result-map-content">
         <section class="result-map-section">
             <span class="result-map-label">算法筛选</span>
             <div id="result-algorithm-filters" class="result-algorithm-filters"></div>
@@ -735,6 +739,7 @@
             <button id="result-candidates-toggle" type="button" aria-pressed="true">候选点</button>
             <button id="result-service-toggle" type="button" aria-pressed="true">POI 覆盖圈</button>
         </div>
+        <p id="result-coverage-hint" class="result-coverage-hint" hidden></p>
         <div class="result-map-legend">
             <span><i class="legend-candidate"></i>候选点</span>
             <span><i class="legend-recommended">1</i>建议核查点</span>
@@ -750,37 +755,51 @@
                 <button id="result-site-detail-close" type="button" title="关闭详情" aria-label="关闭详情">×</button>
             </div>
             <dl class="result-site-metrics">
-                <div><dt>综合得分</dt><dd id="result-site-score">--</dd></div>
                 <div><dt>估算需求权重</dt><dd id="result-site-weight">--</dd></div>
                 <div><dt>服务半径</dt><dd id="result-site-radius">--</dd></div>
                 <div><dt>覆盖 POI</dt><dd id="result-site-poi-total">--</dd></div>
             </dl>
+            <p id="result-site-coordinates" class="result-site-coordinates"></p>
+            <p class="result-site-estimate">需求权重为启发式估计，不代表实际充电订单量或电量。</p>
             <div class="result-site-poi-section">
                 <span class="result-map-label">服务圈覆盖 POI</span>
                 <div id="result-site-poi-list" class="result-site-poi-list"></div>
             </div>
         </section>
+        </div>
     </aside>
 
-    <!-- 弹窗3：结果报告表格 -->
-    <!-- 注意这里宽度改成了 650px，为了装下经纬度 -->
-    <div id="modal-result" class="floating-modal" style="top: 80px; right: 20px; left:auto; width: 650px;">
-        <div class="modal-header" style="user-select: none;"><span>选址方案报告</span><button class="close-btn" onclick="closeModal('modal-result')">×</button></div>
-        <div class="modal-body" style="max-height: 60vh;">
-            <div style="display: flex; justify-content: flex-end; margin-bottom: 10px; gap: 10px;">
-                <button id="btnReselect" class="submit-btn" style="width:120px; background:#ff4d4f;">重新选址</button>
-                <button id="saveReportBtn" class="submit-btn" style="width:120px; background:#257a64;">保存报告</button>
-                <button id="exportCsvBtn" class="submit-btn" style="width:120px; background:#1E88E5;">导出报表</button>
+    <aside id="siting-results" class="siting-results" aria-label="选址方案报告" hidden>
+        <header class="siting-results-header">
+            <h2>选址方案报告</h2>
+            <button id="siting-results-toggle" class="siting-button" type="button" aria-controls="siting-results-content" aria-expanded="true">收起报告</button>
+        </header>
+        <div id="siting-results-content" class="siting-results-content">
+            <div class="siting-results-summary">
+                <p id="result-summary"></p>
+                <dl>
+                    <div><dt>建议核查点</dt><dd id="result-map-count">0</dd></div>
+                    <div><dt>算法</dt><dd id="report-algorithm-legend"></dd></div>
+                </dl>
             </div>
-            <p id="result-summary" style="color:#ccc; font-size:13px; margin-bottom:10px;">暂无计算结果，请先进行推演。</p>
-            <div id="report-algorithm-legend" class="result-map-legend"></div>
-            <table class="dark-table">
-                <!-- 新增：纬度，经度 -->
-                <thead><tr><th>推荐算法</th><th>区域类型</th><th>需求权重</th><th>综合得分</th><th>纬度</th><th>经度</th></tr></thead>
-                <tbody id="result-tbody"></tbody>
-            </table>
+            <div class="siting-results-actions">
+                <button id="btnReselect" type="button" class="siting-button">重新选址</button>
+                <button id="saveReportBtn" type="button" class="siting-button is-primary">保存报告</button>
+                <button id="exportCsvBtn" type="button" class="siting-button">导出报表</button>
+            </div>
+            <div id="siting-results-scroll" class="siting-results-scroll" tabindex="0" aria-label="建议核查点列表">
+                <table class="siting-results-table" aria-label="建议核查点">
+                    <thead><tr><th scope="col">序号</th><th scope="col">算法</th><th scope="col">区域类型</th><th scope="col" class="siting-number">需求权重</th></tr></thead>
+                    <tbody id="result-tbody"></tbody>
+                </table>
+            </div>
+            <div class="siting-results-pagination">
+                <span id="result-page-summary" aria-live="polite"></span>
+                <button id="result-page-prev" type="button" class="siting-button">上一页</button>
+                <button id="result-page-next" type="button" class="siting-button">下一页</button>
+            </div>
         </div>
-    </div>
+    </aside>
 
     <script type="module" src="/src/portal.js"></script>
     <script type="module" src="/src/home-map.js"></script>

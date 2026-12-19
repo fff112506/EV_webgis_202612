@@ -79,14 +79,13 @@
                 :checked="selectedIds.includes(item.scheme_id)"
                 @change="toggleScheme(item.scheme_id)"
               />
-              <div class="scheme-option-copy">
+              <div class="scheme-option-copy" :title="item.scheme_name">
                 <strong>{{ item.scheme_name }}</strong>
                 <span>{{ modelDisplayName(item.model_type) }}</span>
-                <b v-if="item.libraryScore != null" class="scheme-stars">{{ decisionSummary(item).recommendationLevel }}</b>
               </div>
               <div class="scheme-score">
-                <b title="方案库评分，独立于本次勾选">{{ formatScore(item.libraryScore) }}</b>
-                <small>分</small>
+                <div title="方案库评分，独立于本次勾选"><b>{{ formatScore(item.libraryScore) }}</b> <small>分</small></div>
+                <span v-if="item.libraryScore != null" class="scheme-stars">{{ decisionSummary(item).recommendationLevel }}</span>
               </div>
             </label>
           </div>
@@ -101,7 +100,7 @@
               <div class="map-panel-head">
                 <div>
                   <span>方案A空间布局</span>
-                  <strong>{{ schemeA ? schemeA.scheme_name : '未选择方案A' }}</strong>
+                  <strong :title="schemeA?.scheme_name">{{ schemeA ? schemeA.scheme_name : '未选择方案A' }}</strong>
                 </div>
                 <em>{{ schemeA ? modelDisplayName(schemeA.model_type) : '' }}</em>
               </div>
@@ -112,7 +111,7 @@
               <div class="map-panel-head">
                 <div>
                   <span>方案B空间布局</span>
-                  <strong>{{ schemeB ? schemeB.scheme_name : '未选择方案B' }}</strong>
+                  <strong :title="schemeB?.scheme_name">{{ schemeB ? schemeB.scheme_name : '未选择方案B' }}</strong>
                 </div>
                 <em>{{ schemeB ? modelDisplayName(schemeB.model_type) : '' }}</em>
               </div>
@@ -309,27 +308,37 @@
       </aside>
 
       <section class="panel chart-panel bottom-analysis-panel">
-        <div class="panel-head">
-          <div>
-            <span>分析图表</span>
-            <strong>方案效益分析</strong>
-          </div>
-          <div class="tab-group">
+        <div class="panel-head analysis-head">
+          <strong>方案效益分析</strong>
+          <div class="tab-group" role="group" aria-label="效益分析功能">
             <button
               v-for="tab in tabs"
               :key="tab.key"
               type="button"
               :class="{ active: activeTab === tab.key }"
-              @click="activeTab = tab.key"
+              :aria-pressed="analysisExpanded && activeTab === tab.key"
+              @click="activeTab = tab.key; analysisExpanded = true"
             >
               {{ tab.label }}
             </button>
           </div>
+          <button type="button" class="toolbar-btn analysis-toggle" :aria-expanded="analysisExpanded"
+            aria-controls="comparison-analysis-content" @click="analysisExpanded = !analysisExpanded">
+            {{ analysisExpanded ? '收起' : '展开' }}
+          </button>
         </div>
-        <div v-if="activeTab === 'summary'" class="summary-pane">
-          {{ summaryText }}
+        <div id="comparison-analysis-content" v-show="analysisExpanded" class="analysis-content">
+          <div v-if="activeTab === 'summary'" class="summary-pane">
+            <dl v-if="summaryDifferences.length" class="summary-differences">
+              <div v-for="metric in summaryDifferences" :key="metric.label">
+                <dt>{{ metric.label }}</dt>
+                <dd>{{ metric.text }}</dd>
+              </div>
+            </dl>
+            <p>{{ summaryText }}</p>
+          </div>
+          <div v-else-if="analysisExpanded" ref="chartRef" class="chart-box chart-box-large" :data-chart="activeTab"></div>
         </div>
-        <div v-else ref="chartRef" class="chart-box chart-box-large"></div>
       </section>
     </main>
 
@@ -361,10 +370,10 @@ interface SchemeItem {
   scheme_name: string
   model_type: string
   site_count: number
-  coverage_rate: number
-  average_distance: number
+  coverage_rate: number | null
+  average_distance: number | null
   maximum_distance: number
-  total_cost: number
+  total_cost: number | null
   fairness_index: number | null
   created_at?: string
   libraryScore: number | null
@@ -378,11 +387,11 @@ interface CompareMeta {
 
 interface ResultSummary {
   demandSource?: string
-  coverage: number
-  distance: number
+  coverage: number | null
+  distance: number | null
   maxDistance: number
   balance: number | null
-  cost: number
+  cost: number | null
   siteCount: number
   totalDemandPoints: number
   coveredDemandPoints: number
@@ -466,6 +475,7 @@ const loadingSchemes = ref(false)
 const deletingBatch = ref(false)
 const pageError = ref('')
 const activeTab = ref<ComparisonTab>('coverage')
+const analysisExpanded = ref(true)
 const mapSplit = ref(50)
 const schemes = ref<SchemeItem[]>([])
 const selectedIds = ref<number[]>([])
@@ -575,19 +585,42 @@ const recommendationDetails = computed(() => {
   }
 })
 
+const summaryDifferences = computed(() => {
+  const a = resultA.value?.summary
+  const b = resultB.value?.summary
+  if (!a || !b) return []
+
+  const coverageA = a.coverage === null ? null : metricRatio(a.coverage) * 100
+  const coverageB = b.coverage === null ? null : metricRatio(b.coverage) * 100
+  return [
+    { label: '覆盖率', a: coverageA, b: coverageB, higherIsBetter: true, verb: '高', format: (value: number) => `${value.toFixed(1)} 个百分点` },
+    { label: '平均服务距离', a: a.distance, b: b.distance, higherIsBetter: false, verb: '短', format: formatDistance },
+    { label: '投资成本', a: a.cost, b: b.cost, higherIsBetter: false, verb: '低', format: formatCost },
+  ].map(metric => {
+    if (metric.a === null || metric.b === null) {
+      return { label: metric.label, text: '暂无可比数据', leading: null }
+    }
+    const delta = metric.a - metric.b
+    const amount = metric.format(Math.abs(delta))
+    if (amount === metric.format(0)) {
+      return { label: metric.label, text: '显示精度内持平', leading: null }
+    }
+    const leading = (delta > 0) === metric.higherIsBetter ? 'A' : 'B'
+    return { label: metric.label, text: `方案 ${leading} ${metric.verb} ${amount}`, leading }
+  })
+})
+
 const summaryText = computed(() => {
-  if (!schemeA.value || !schemeB.value || !resultA.value || !resultB.value) {
-    return '请从左侧历史方案库中选择两个已保存单方案，系统会自动调取当时的分析结果并生成比选结论。'
-  }
+  if (!schemeA.value || !schemeB.value) return '从左侧选择两个已保存方案，即可查看差异。'
+  if (!summaryDifferences.value.length) return '两个方案的评价结果齐备后，将在此显示差异。'
 
+  const leaders = new Set(summaryDifferences.value.map(metric => metric.leading).filter(Boolean))
+  const tradeoff = leaders.size > 1 ? '两案各有优势，可按覆盖、服务距离和预算的优先级取舍。' : ''
   const winner = getBestScheme()
-  if (!winner) {
-    return '两个方案的地图和指标已加载，可继续查看覆盖、效率、均衡与投资四类对比图表。'
-  }
-
-  const loser = winner.scheme_id === schemeA.value.scheme_id ? schemeB.value : schemeA.value
-  const method = compareMeta.value.method ? `（${compareMeta.value.method}）` : ''
-  return `${winner.scheme_name}的综合评分${method}高于${loser?.scheme_name || '另一方案'}。`
+  if (winner) return `${tradeoff}按现有综合评价，建议优先研判「${winner.scheme_name}」。`
+  if (tradeoff) return tradeoff
+  const [leading] = leaders
+  return leading ? `方案 ${leading} 在以上可比指标中具有优势。` : '以上指标暂无可辨识的优劣差异。'
 })
 
 function modelDisplayName(modelType?: string) {
@@ -612,8 +645,8 @@ function formatPercent(value?: number | null) {
 }
 
 function formatDistance(value?: number | null) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return '--'
+  const numeric = firstFiniteNumber(value)
+  if (numeric === null) return '--'
   return `${numeric.toFixed(0)} m`
 }
 
@@ -631,8 +664,8 @@ function formatCount(value?: number | null) {
 }
 
 function formatCost(value?: number | null) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return '--'
+  const numeric = firstFiniteNumber(value)
+  if (numeric === null) return '--'
   return numeric >= 10000 ? `${(numeric / 10000).toFixed(1)} 万元` : `${numeric.toFixed(0)} 元`
 }
 
@@ -828,7 +861,7 @@ function createMapContext(container: HTMLElement, theme: MapTheme) {
       image: new Icon({
         src: createSiteIcon(theme.primary),
         anchor: [0.5, 0.5],
-        imgSize: [48, 48],
+        scale: 0.72,
       }),
     }),
   })
@@ -950,10 +983,10 @@ function normalizeSchemeItem(item: any): SchemeItem {
     scheme_name: item.scheme_name || `方案 ${item.scheme_id}`,
     model_type: item.model_type || 'unknown',
     site_count: Number(item.site_count ?? 0),
-    coverage_rate: Number(item.coverage_rate ?? 0),
-    average_distance: Number(item.average_distance ?? 0),
+    coverage_rate: firstFiniteNumber(item.coverage_rate),
+    average_distance: firstFiniteNumber(item.average_distance),
     maximum_distance: Number(item.maximum_distance ?? 0),
-    total_cost: Number(item.total_cost ?? 0),
+    total_cost: firstFiniteNumber(item.total_cost),
     fairness_index: item.fairness_index == null ? null : Number(item.fairness_index),
     created_at: item.created_at,
     libraryScore: firstFiniteNumber(item.library_score),
@@ -1006,8 +1039,8 @@ function normalizeAnalysisResult(scheme: SchemeItem, payload: any): SolutionResu
   const derivedMaximumTravelTime = timedAssignments.length
     ? Math.max(...timedAssignments.map((item: any) => Number(item.travelTime)))
     : null
-  const coverage = Number(coverageInfo.coverage_rate ?? scheme.coverage_rate ?? 0)
-  const distance = Number(efficiencyInfo.average_distance ?? scheme.average_distance ?? 0)
+  const coverage = firstFiniteNumber(coverageInfo.coverage_rate, scheme.coverage_rate)
+  const distance = firstFiniteNumber(efficiencyInfo.average_distance, scheme.average_distance)
 
   return {
     id: scheme.scheme_id,
@@ -1026,7 +1059,7 @@ function normalizeAnalysisResult(scheme: SchemeItem, payload: any): SolutionResu
       distance,
       maxDistance: Number(efficiencyInfo.maximum_distance ?? scheme.maximum_distance ?? 0),
       balance: firstFiniteNumber(balanceInfo.balance_index, scheme.fairness_index),
-      cost: Number(investmentInfo.total_cost ?? scheme.total_cost ?? 0),
+      cost: firstFiniteNumber(investmentInfo.total_cost, scheme.total_cost),
       siteCount: Number(investmentInfo.site_count ?? coverageInfo.service_area_count ?? scheme.site_count ?? 0),
       totalDemandPoints: Number(coverageInfo.total_demand_points ?? 0),
       coveredDemandPoints: Number(coverageInfo.covered_demand_points ?? 0),
@@ -1477,7 +1510,7 @@ function buildChartOption() {
 function renderCharts() {
   renderRadar()
 
-  if (!echartsModule || activeTab.value === 'summary') {
+  if (!echartsModule || !analysisExpanded.value || activeTab.value === 'summary') {
     bottomChart?.dispose?.()
     bottomChart = null
     bottomChartHost = null
@@ -1519,7 +1552,7 @@ watch(
   { deep: true },
 )
 
-watch(activeTab, () => {
+watch([activeTab, analysisExpanded], () => {
   nextTick(() => {
     renderCharts()
     resizeVisuals()
@@ -5164,7 +5197,7 @@ onBeforeUnmount(() => {
   height: 10px !important;
 }
 
-/* Give each saved scheme enough vertical room for its full decision summary. */
+/* Saved schemes use two compact columns after the selection controls. */
 .left-panel .scheme-list {
   gap: 8px !important;
   padding-bottom: 14px !important;
@@ -5172,22 +5205,22 @@ onBeforeUnmount(() => {
 
 .left-panel .scheme-option {
   flex: 0 0 auto !important;
-  min-height: 245px !important;
+  align-items: center;
+  min-height: 0 !important;
   height: auto !important;
-  padding: 17px 8px 18px !important;
-  overflow: visible !important;
+  padding: 9px 8px !important;
+  border-radius: 5px !important;
 }
 
 .left-panel .scheme-option-copy {
   min-height: 0 !important;
-  padding-right: 88px !important;
-  overflow: visible !important;
+  gap: 3px !important;
+  padding-right: 0 !important;
 }
 
-.left-panel .scheme-option-copy strong,
-.left-panel .scheme-option-copy small {
-  overflow: visible !important;
-  text-overflow: clip !important;
+.left-panel .scheme-option-copy strong {
+  overflow-wrap: anywhere;
+  font-size: 13px !important;
 }
 
 .left-panel .scheme-option-copy > span {
@@ -5199,20 +5232,23 @@ onBeforeUnmount(() => {
 }
 
 .left-panel .scheme-score {
-  top: 48px !important;
-  right: 8px !important;
-  width: 72px !important;
-  min-width: 72px !important;
+  position: static !important;
+  flex: 0 0 auto;
+  width: auto !important;
+  min-width: 0 !important;
+  text-align: right;
   white-space: nowrap !important;
 }
 
 .left-panel .scheme-score b {
-  font-size: 28px !important;
+  font-size: 18px !important;
+  font-variant-numeric: tabular-nums;
 }
 
-.left-panel .scheme-metrics {
-  margin-top: 8px !important;
-  overflow: visible !important;
+.left-panel .scheme-score .scheme-stars {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 0;
 }
 
 /* Final dark workspace pass. These rules intentionally come last because
@@ -5297,8 +5333,49 @@ onBeforeUnmount(() => {
 }
 
 .comparison-dashboard .map-panel-head {
-  background: linear-gradient(180deg, rgba(7, 16, 24, 0.94), rgba(7, 16, 24, 0)) !important;
+  min-height: 44px !important;
+  padding: 6px 10px !important;
+  background: var(--workspace-surface) !important;
 }
+
+.comparison-dashboard .map-compare { border-radius: 5px !important; }
+.comparison-dashboard .map-box { margin: 0 3px 3px !important; border-radius: 4px !important; }
+.map-panel-head > div { min-width: 0; }
+.map-panel-head em { max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
+
+.comparison-dashboard .dashboard-body { grid-template-rows: minmax(0, 1fr) auto !important; }
+.comparison-dashboard .bottom-analysis-panel { height: auto !important; }
+.bottom-analysis-panel .analysis-head {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 8px 10px !important;
+}
+.bottom-analysis-panel .analysis-head strong { font-size: 16px !important; }
+.analysis-toggle { margin-left: auto; flex: 0 0 auto; }
+.bottom-analysis-panel .tab-group { min-width: 0; flex-wrap: wrap !important; gap: 4px !important; }
+.bottom-analysis-panel .tab-group button { padding: 4px 7px !important; }
+.analysis-content { min-height: 0; max-height: 36dvh; overflow: auto; }
+.bottom-analysis-panel .analysis-content .chart-box-large {
+  height: clamp(126px, 19dvh, 186px) !important;
+  padding: 0 !important;
+}
+.bottom-analysis-panel .analysis-content .chart-box-large:is([data-chart="efficiency"], [data-chart="balance"]) {
+  height: clamp(148px, 23dvh, 224px) !important;
+}
+.bottom-analysis-panel .summary-pane { margin: 0 8px 8px; padding: 8px 10px !important; border-radius: 4px; }
+.summary-pane p { margin: 0; }
+.summary-differences {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 5px 12px;
+  margin: 0 0 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--workspace-line);
+}
+.summary-differences dt { font-size: 11px; }
+.summary-differences dd { margin: 0; color: var(--workspace-text); font-size: 13px; font-weight: 650; }
 
 .comparison-dashboard .map-floating-legend,
 .comparison-dashboard .map-unified-legend {
@@ -5381,9 +5458,6 @@ onBeforeUnmount(() => {
     min-height: 460px !important;
   }
 
-  .comparison-dashboard .bottom-analysis-panel {
-    height: 260px !important;
-    min-height: 260px !important;
-  }
+  .analysis-content { max-height: none; }
 }
 </style>

@@ -1,11 +1,13 @@
 <script setup>
 import { computed, ref, shallowRef, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import request from '../api/request'
+import AnalysisFloatPanel from './AnalysisFloatPanel.vue'
 import {
   areaKey,
   category,
   scenes,
-  colors,
+  poiColor,
+  sceneColors,
   sum,
   basicStats,
   prepareAtlas,
@@ -13,15 +15,8 @@ import {
 } from '../demand-analysis'
 import { demandMap, ramp } from '../demand-map'
 
-defineProps({ embedded: Boolean })
-const emit = defineEmits(['orders'])
-function openOrders() {
-  pause()
-  if (window.parent !== window && window.parent.openChargingModule)
-    window.parent.openChargingModule('orders')
-  else emit('orders')
-}
-const potential = ref(false),
+const props = defineProps({ mode: String })
+const potential = computed(() => props.mode === 'potential'),
   area = ref(''),
   kind = ref(''),
   scene = ref(''),
@@ -32,6 +27,8 @@ const raw = shallowRef(null),
   districts = shallowRef([])
 const target = ref(),
   selected = ref(null),
+  detail = ref(null),
+  detailPosition = shallowRef(null),
   busy = ref(false),
   error = ref(''),
   warning = ref(false),
@@ -56,9 +53,10 @@ const areas = computed(() => {
 const categories = computed(() =>
   [...new Set((raw.value || []).map(category))].sort((a, b) => a.localeCompare(b, 'zh')),
 )
+const categoryColors = computed(() => new Map(categories.value.map((key, i) => [key, poiColor(i)])))
 const color = (k) => {
-  const i = potential.value ? Object.keys(scenes).indexOf(k) : categories.value.indexOf(k)
-  return colors[i] || 'hsl(' + Math.round((i * 137.51) % 360) + ' 63% 47%)'
+  if (potential.value) return sceneColors[k] ?? poiColor(-1)
+  return categoryColors.value.get(k) ?? poiColor(-1)
 }
 const result = computed(() =>
   potential.value
@@ -84,6 +82,7 @@ let map,
   timer,
   controller,
   observer,
+  mapResizeObserver,
   initialized = false
 const boundaryController = new AbortController()
 function pause() {
@@ -110,6 +109,23 @@ function pickRow(isArea, key) {
 function pickArea(id) {
   area.value = area.value === id ? '' : id
 }
+function placeDetail() {
+  if (!selected.value || !detail.value || !target.value) return
+  const [x, y] = selected.value.pixel
+  const { clientWidth, clientHeight } = target.value
+  const { offsetWidth, offsetHeight } = detail.value
+  const gap = 12
+  const place = (pixel, length, limit) => {
+    const preferred = pixel + gap + length <= limit - gap ? pixel + gap : pixel - gap - length
+    return Math.max(gap, Math.min(preferred, limit - length - gap))
+  }
+  detailPosition.value = {
+    left: `${place(x, offsetWidth, clientWidth)}px`,
+    top: `${place(y, offsetHeight, clientHeight)}px`,
+  }
+}
+watch(selected, placeDetail, { flush: 'post' })
+
 function reset() {
   pause()
   area.value = ''
@@ -190,11 +206,14 @@ onMounted(() => {
     if (!entries[0].isIntersecting) pause()
   })
   observer.observe(target.value)
+  mapResizeObserver = new ResizeObserver(placeDetail)
+  mapResizeObserver.observe(target.value)
   load()
 })
 onBeforeUnmount(() => {
   pause()
   observer?.disconnect()
+  mapResizeObserver?.disconnect()
   controller?.abort()
   boundaryController.abort()
   map?.dispose()
@@ -203,18 +222,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="demand" :class="{ standalone: !embedded }">
-    <header>
-      <h1><i></i>充电需求分析</h1>
-      <div class="tabs">
-        <button :aria-pressed="!potential" @click="potential = false">基础数据分析</button>
-        <button :aria-pressed="potential" @click="potential = true">潜在需求分析</button>
-      </div>
-      <a href="?view=orders" @click.prevent="openOrders">每日订单分布 ↗</a>
-    </header>
-    <div class="workspace">
-      <aside class="control panel">
-        <h2>分析范围 <button class="link" @click="reset">重置筛选</button></h2>
+  <section class="demand gis-workspace">
+      <AnalysisFloatPanel title="分析设置" class="control">
+        <template #actions><button class="link" @click="reset">重置筛选</button></template>
         <label
           >行政区<select v-model="area">
             <option value="">武汉市全域</option>
@@ -246,6 +256,77 @@ onBeforeUnmount(() => {
             <option v-for="k in categories" :key="k">{{ k }}</option>
           </select></label
         >
+        <footer>
+          <button class="link" :disabled="busy" @click="load(true)">↻ 重新加载</button>
+          <details v-if="!potential || meta">
+            <summary>数据说明</summary>
+            <template v-if="potential">
+              <b>{{ meta.model_type }}</b> {{ modelText[meta.model_type] }}
+              <p>相对潜在需求指数，不代表订单量或充电量。</p>
+              <p v-if="!meta.sources?.includes('public.charging_station')">
+                缺少站点缓存，同址排除仅依据 POI 标签。
+              </p>
+            </template>
+            <template v-else>
+              来源 · charging_demand
+              <p>按检索关键词统计，缺失时使用 POI 类型。保留停车等原始记录。</p>
+            </template>
+          </details>
+        </footer>
+      </AnalysisFloatPanel>
+      <main class="gis-map">
+        <div class="map">
+          <div ref="target" class="target"></div>
+          <div class="maplabel">
+            {{ area ? districtName(area) : '武汉市全域' }} ·
+            {{ potential ? scenes[scene] || '综合需求' : kind || '全部 POI' }}
+            {{ dynamic ? clock(hour) : '' }}
+          </div>
+          <button class="gis-locate" @click="map?.locate(area)" title="定位至当前范围" aria-label="定位至当前范围">◎</button>
+          <div
+            v-if="busy || error || !result?.count || (!busy && potential && result.value === 0)"
+            class="notice"
+            role="status"
+          >
+            {{
+              busy
+                ? '正在加载分析数据…'
+                : error ||
+                  (result?.count ? '当前时段潜在需求指数为零' : result ? '当前范围暂无数据' : '数据不可用')
+            }}
+            <button v-if="error && !busy" @click="load(true)">重试</button>
+          </div>
+          <div v-if="warning || missing" class="warning">
+            {{ warning ? '部分底图或区界未加载 ' : '' }}{{ missing ? missing + ' 个点缺少可用坐标' : '' }}
+          </div>
+          <details class="legend gis-legend" v-if="result" open>
+            <summary>图例</summary>
+            <div class="legend-items">
+            <template v-if="potential"
+              >潜在需求强度 <small>低</small
+              ><i :style="{ background: 'linear-gradient(90deg,' + ramp.join(',') + ')' }"></i
+              ><small>高</small></template
+            >
+            <template v-else
+              ><span v-for="r in result.categories" :key="r.key"
+                ><em :style="{ background: color(r.key) }"></em>{{ r.key }}</span
+              ></template
+            >
+            </div>
+          </details>
+          <div v-if="selected" ref="detail" class="detail" :style="detailPosition" role="status"
+               @keydown.esc.stop="selected = null">
+            <button type="button" aria-label="关闭点位详情" @click="selected = null">×</button>
+            <strong>{{ selected.row.poi_name || '未记录名称' }}</strong>
+            <p>
+              {{ selected.row.district || districtName(areaKey(selected.row.district_id)) }} ·
+              {{ category(selected.row) }}
+            </p>
+            {{ selected.row.poi_type || '类型未标注' }}
+          </div>
+        </div>
+      </main>
+      <AnalysisFloatPanel title="分析概览" side="right" class="charts">
         <h2>核心指标</h2>
         <div v-if="result" class="metrics">
           <article>
@@ -263,68 +344,6 @@ onBeforeUnmount(() => {
             {{ potential ? '占全市同场景强度' : '占全市原始 POI'
             }}<strong>{{ pct(result.value, result.denominator) }}</strong>
           </article>
-        </div>
-        <footer>
-          <template v-if="potential && meta"
-            ><b>{{ meta.model_type }}</b> {{ modelText[meta.model_type] }}
-            <p>相对潜在需求指数，不代表订单量或充电量。</p>
-            <p v-if="!meta.sources?.includes('public.charging_station')">
-              缺少站点缓存，同址排除仅依据 POI 标签。
-            </p></template
-          >
-          <template v-else-if="!potential"
-            >来源 · charging_demand
-            <p>按检索关键词统计，缺失时使用 POI 类型。保留停车等原始记录。</p></template
-          >
-          <button class="link" :disabled="busy" @click="load(true)">↻ 重新加载</button>
-        </footer>
-      </aside>
-      <main>
-        <div class="map panel">
-          <div ref="target" class="target"></div>
-          <div class="maplabel">
-            {{ area ? districtName(area) : '武汉市全域' }} ·
-            {{ potential ? scenes[scene] || '综合需求' : kind || '全部 POI' }}
-            {{ dynamic ? clock(hour) : '' }}
-          </div>
-          <button class="locate" @click="map.locate(area)" title="定位至当前范围">◎ 定位</button>
-          <div
-            v-if="busy || error || !result?.count || (!busy && potential && result.value === 0)"
-            class="notice"
-            role="status"
-          >
-            {{
-              busy
-                ? '正在加载分析数据…'
-                : error ||
-                  (result?.count ? '当前时段潜在需求指数为零' : result ? '当前范围暂无数据' : '数据不可用')
-            }}
-            <button v-if="error && !busy" @click="load(true)">重试</button>
-          </div>
-          <div v-if="warning || missing" class="warning">
-            {{ warning ? '部分底图或区界未加载 ' : '' }}{{ missing ? missing + ' 个点缺少可用坐标' : '' }}
-          </div>
-          <div class="legend" v-if="result">
-            <template v-if="potential"
-              >潜在需求强度 <small>低</small
-              ><i :style="{ background: 'linear-gradient(90deg,' + ramp.join(',') + ')' }"></i
-              ><small>高</small></template
-            >
-            <template v-else
-              ><span v-for="r in result.categories" :key="r.key"
-                ><em :style="{ background: color(r.key) }"></em>{{ r.key }}</span
-              ></template
-            >
-          </div>
-          <div v-if="selected" class="detail">
-            <button @click="selected = null">×</button>
-            <strong>{{ selected.poi_name || '未记录名称' }}</strong>
-            <p>
-              {{ selected.district || districtName(areaKey(selected.district_id)) }} ·
-              {{ category(selected) }}
-            </p>
-            {{ selected.poi_type || '类型未标注' }}
-          </div>
         </div>
         <section v-if="potential && result" class="panel time">
           <h2>
@@ -395,8 +414,6 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </section>
-      </main>
-      <aside class="charts">
         <section class="panel" v-for="isArea in [false, true]" :key="String(isArea)">
           <h2>
             {{
@@ -444,8 +461,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </section>
-      </aside>
-    </div>
+      </AnalysisFloatPanel>
   </section>
 </template>
 <style scoped src="./demand-analysis.css"></style>

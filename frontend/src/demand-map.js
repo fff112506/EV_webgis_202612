@@ -111,8 +111,9 @@ export function demandMap(target, select, warn) {
         selected = p.row
       }
     }
-    select(selected)
+    select(selected && { row: selected, pixel })
   })
+  map.on('movestart', () => select(null))
   function locate(id) {
     active = id
     boundaries.changed()

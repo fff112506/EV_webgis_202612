@@ -4,6 +4,7 @@ import Feature from 'ol/Feature.js';
 import OlMap from 'ol/Map.js';
 import Overlay from 'ol/Overlay.js';
 import View from 'ol/View.js';
+import GeoJSON from 'ol/format/GeoJSON.js';
 import { createEmpty, extend, isEmpty } from 'ol/extent.js';
 import Point from 'ol/geom/Point.js';
 import { circular } from 'ol/geom/Polygon.js';
@@ -13,51 +14,15 @@ import { fromLonLat, toLonLat } from 'ol/proj.js';
 import { Circle as CircleStyle, Fill, Icon, Stroke, Style } from 'ol/style.js';
 import { createTiandituLayers } from './tianditu.js';
 import { createWuhanBoundaryLayer } from './wuhan-boundary.js';
+import './siting-workspace.css';
+import { analysisTitles, canonicalAnalysisView, isSupplyView, setAnalysisAddress } from './analysis-navigation.js';
 
 const API_BASE = window.location.origin;
 const CHARGING_API_BASE = window.location.origin;
 const INPUT_API_BASE = `${CHARGING_API_BASE}/api/v1/input`;
 const CHARGING_FRONTEND_BASE = new URL("/analysis/", window.location.origin).href;
 
-// ==========================================
-// ★ 新增功能：弹窗拖拽逻辑 ★
-// ==========================================
-function makeDraggable(modalId) {
-    const modal = document.getElementById(modalId);
-    const header = modal.querySelector('.modal-header');
-    let isDragging = false;
-    let offsetX, offsetY;
 
-    header.style.cursor = 'move'; // 改变鼠标为移动手势
-
-    header.addEventListener('mousedown', (e) => {
-        isDragging = true;
-        // 获取鼠标按下时距离弹窗左上角的偏移量
-        const rect = modal.getBoundingClientRect();
-        offsetX = e.clientX - rect.left;
-        offsetY = e.clientY - rect.top;
-        
-        // 置顶当前正在拖拽的弹窗
-        document.querySelectorAll('.floating-modal').forEach(m => m.style.zIndex = 1000);
-        modal.style.zIndex = 1001;
-    });
-
-    document.addEventListener('mousemove', (e) => {
-        if (!isDragging) return;
-        // 清除 right 和 bottom 属性以避免定位冲突
-        modal.style.right = 'auto';
-        modal.style.bottom = 'auto';
-        modal.style.left = `${e.clientX - offsetX}px`;
-        modal.style.top = `${e.clientY - offsetY}px`;
-    });
-
-    document.addEventListener('mouseup', () => {
-        isDragging = false;
-    });
-}
-
-// 结果报告仍支持拖拽查看。
-makeDraggable('modal-result');
 
 // ==========================================
 // 1. 界面与下拉菜单交互
@@ -77,41 +42,34 @@ window.onclick = function(event) {
     }
 }
 
-function openModal(modalId) {
+function openSelectionSidebar({ historyMode = 'push' } = {}) {
+    if (historyMode !== 'none') setAnalysisAddress('selection');
     closeChargingModule();
     closeSpatiotemporalModule();
     closeOperationsModule();
     closeDataInputModule();
     closeStorageModule();
-    document.getElementById(modalId).style.display = 'flex';
-    const dropdowns = document.getElementsByClassName("dropdown-content");
-    for (let i = 0; i < dropdowns.length; i++) dropdowns[i].classList.remove('show-dropdown');
-}
-
-function closeModal(modalId) { document.getElementById(modalId).style.display = 'none'; }
-
-function openSelectionSidebar() {
-    closeChargingModule();
-    closeSpatiotemporalModule();
-    closeOperationsModule();
-    closeDataInputModule();
-    closeStorageModule();
-    closeModal('modal-result');
+    closeSitingResults();
     setMapView('2d');
     const sidebar = document.getElementById('selection-sidebar');
     sidebar.classList.add('is-active');
     sidebar.setAttribute('aria-hidden', 'false');
-    const resultMapTools = document.getElementById('result-map-tools');
-    if (resultMapTools) resultMapTools.hidden = true;
     renderSchemeGuide();
     document.querySelectorAll('.dropdown-content').forEach(dropdown => dropdown.classList.remove('show-dropdown'));
-    setTimeout(() => map2d.updateSize(), 200);
+    requestAnimationFrame(() => {
+        map2d.updateSize();
+        if (sidebar.classList.contains('is-active') && !sidebar.contains(document.activeElement)) {
+            map2d.getTargetElement().focus({ preventScroll: true });
+        }
+        refreshPlanningRegion();
+    });
 }
 
 function closeSelectionSidebar() {
     const sidebar = document.getElementById('selection-sidebar');
     sidebar.classList.remove('is-active');
     sidebar.setAttribute('aria-hidden', 'true');
+    planningDistrictLayer.setVisible(false);
     clearPoiCandidatePreview();
 }
 
@@ -172,6 +130,10 @@ function saveSchemeGuideState() {
 
 function applySchemeGuideForm() {
     const values = schemeGuideState.form || {};
+    const region = document.getElementById('scheme_region');
+    if (values.scheme_region && !Array.from(region.options).some(option => option.value === values.scheme_region)) {
+        region.add(new Option(values.scheme_region, values.scheme_region));
+    }
     if (typeof values.poi_include_facilities === 'boolean') {
         document.getElementById('poi_include_facilities').checked = values.poi_include_facilities;
     }
@@ -201,8 +163,10 @@ function renderSchemeGuide() {
     document.querySelectorAll('[data-guide-step]').forEach(button => {
         const buttonStep = Number(button.dataset.guideStep);
         button.classList.toggle('is-active', buttonStep === step);
-        button.classList.toggle('is-complete', buttonStep < schemeGuideState.furthestStep);
+        button.classList.toggle('is-complete', buttonStep < schemeGuideState.furthestStep || (buttonStep === 5 && schemeGuideState.completed));
         button.disabled = buttonStep > schemeGuideState.furthestStep;
+        if (buttonStep === step) button.setAttribute('aria-current', 'step');
+        else button.removeAttribute('aria-current');
     });
     document.querySelectorAll('[data-guide-analysis]').forEach(button => {
         const visited = schemeGuideState.visitedAnalysis.includes(button.dataset.guideAnalysis);
@@ -219,11 +183,18 @@ function renderSchemeGuide() {
     document.getElementById('scheme-guide-next').hidden = step === 5;
     document.getElementById('scheme-guide-feedback').textContent = '';
     syncCandidateModePanels();
-    const summary = document.getElementById('scheme-guide-summary');
-    if (summary) {
-        const form = getSchemeGuideForm();
-        summary.textContent = `${form.scheme_name || '未命名方案'} · ${form.scheme_region} · ${form.scheme_period} · 预算 ${form.budget || '--'} 万 · 最小站距 ${form.min_spacing || '--'} m`;
-    }
+    renderSchemeDraftSummary();
+}
+
+function renderSchemeDraftSummary() {
+    const form = getSchemeGuideForm();
+    const stepName = document.querySelector(`[data-guide-step="${schemeGuideState.step}"] span:last-child`).textContent;
+    document.getElementById('scheme-draft-region').textContent = form.scheme_region || '武汉市';
+    document.getElementById('scheme-draft-period').textContent = form.scheme_period;
+    document.getElementById('scheme-draft-status').textContent = form.scheme_name
+        ? (schemeGuideState.furthestStep >= 5 ? `已完成参数配置 · 当前步骤 ${stepName}` : `方案已命名 · 当前步骤 ${stepName}`)
+        : '待填写方案名称';
+    document.getElementById('scheme-guide-summary').textContent = `${form.scheme_name || '未命名方案'} · ${form.scheme_region} · ${form.scheme_period} · 预算 ${form.budget || '--'} 万 · 最小站距 ${form.min_spacing || '--'} m`;
 }
 
 function validateSchemeGuideStep(step) {
@@ -284,8 +255,12 @@ document.querySelectorAll('[data-guide-step]').forEach(button => {
 });
 
 document.querySelectorAll('#selection-sidebar input, #selection-sidebar select, #selection-sidebar textarea').forEach(control => {
-    control.addEventListener('input', saveSchemeGuideState);
-    control.addEventListener('change', saveSchemeGuideState);
+    const updateDraft = () => {
+        saveSchemeGuideState();
+        renderSchemeDraftSummary();
+    };
+    control.addEventListener('input', updateDraft);
+    control.addEventListener('change', updateDraft);
 });
 
 document.querySelectorAll('[data-guide-action]').forEach(button => {
@@ -304,9 +279,9 @@ document.querySelectorAll('[data-guide-analysis]').forEach(button => {
         if (!schemeGuideState.visitedAnalysis.includes(analysis)) schemeGuideState.visitedAnalysis.push(analysis);
         saveSchemeGuideState();
         if (analysis === 'hotspot') openChargingModule('hotspot');
-        if (analysis === 'temporal') openChargingModule('sample');
+        if (analysis === 'temporal') openSpatiotemporalModule();
         if (analysis === 'coverage') openChargingModule('coverage');
-        if (analysis === 'operations') openChargingModule('sample');
+        if (analysis === 'operations') openOperationsModule();
     });
 });
 
@@ -328,13 +303,14 @@ document.getElementById('scheme-guide-reset').addEventListener('click', () => {
     document.querySelectorAll('#algo_checkboxes input').forEach(input => { input.checked = input.value === 'dynamic'; });
     manualPoints = [];
     uploadPoints = [];
-    manualMarkersLayer.clearLayers();
+    manualLayer.getSource().clear();
     csvLayer.getSource().clear();
     clearPoiCandidatePreview();
     document.getElementById('upload_file').value = '';
     document.getElementById('upload_preview_area').style.display = 'none';
     saveSchemeGuideState();
     renderSchemeGuide();
+    refreshPlanningRegion();
     document.querySelector('.selection-sidebar-body').scrollTop = 0;
 });
 
@@ -344,8 +320,15 @@ function openSupplyDemandView(event) {
     return false;
 }
 
-function openChargingModule(view = 'hotspot') {
-    if (view === 'orders') view = 'sample';
+function openAnalysisLink(event) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return true;
+    openChargingModule(event.currentTarget.dataset.analysisModule);
+    return false;
+}
+
+function openChargingModule(requestedView = 'hotspot', { historyMode = 'push' } = {}) {
+    const view = canonicalAnalysisView(requestedView);
+    if (!Object.hasOwn(analysisTitles, view)) return;
     // Ensure the temporal dashboard cannot cover the analysis iframe when switching modules.
     closeSpatiotemporalModule();
     closeOperationsModule();
@@ -356,39 +339,15 @@ function openChargingModule(view = 'hotspot') {
     const frame = document.getElementById('charging-module-frame');
     const title = document.getElementById('charging-module-title');
     const status = document.getElementById('charging-module-status');
-    const moduleUrl = new URL(CHARGING_FRONTEND_BASE);
-
-    moduleUrl.searchParams.set('embed', '1');
-    moduleUrl.searchParams.set('view', view === 'station-map' ? 'orders' : view);
+    const wasActive = module.classList.contains('is-active');
+    const previousView = frame.dataset.view;
+    module.classList.toggle('centered-analysis-heading', view === 'hotspot' || isSupplyView(view));
     document.getElementById('back-operations').hidden = view !== 'station-map';
-    moduleUrl.searchParams.set('api', CHARGING_API_BASE);
-    const tiandituKey = new URLSearchParams(window.location.search).get('tdt');
-    if (tiandituKey) moduleUrl.searchParams.set('tdt', tiandituKey);
-
-    const moduleTitles = {
-        'supply-demand': '城市充电供需平衡概览',
-        community: '小区供需专题',
-        coverage: '充电设施空间可达性分析',
-        hotspot: '充电需求分析',
-        supply: '充电设施供给分析', sample: '样本站点运营',
-        orders: '每日订单分布',
-        simulation: '实施后需求模拟',
-        'station-map': '充电桩运营空间分布',
-        'scheme-comparison': '选址方案对比'
-    };
-    const switcher = document.getElementById('demand-switch');
-    switcher.hidden = view !== 'orders';
-    switcher.querySelectorAll('button').forEach((button, i) => {
-        button.setAttribute('aria-pressed', String(view === ['orders','hotspot'][i]));
-    });
-    title.textContent = moduleTitles[view] || '充电设施空间分析';
-    const supplyEntry = document.getElementById('supply-demand-menu');
-    if (view === 'supply-demand' || view === 'community') {
-        supplyEntry?.setAttribute('aria-current', 'page');
-    } else {
-        supplyEntry?.removeAttribute('aria-current');
-    }
-    status.textContent = '正在连接分析服务...';
+    title.textContent = analysisTitles[view];
+    setCurrentAnalysisMenu(view);
+    frame.dataset.view = view;
+    frame.title = analysisTitles[view];
+    if (historyMode !== 'none') setAnalysisAddress(view, historyMode === 'replace');
 
     setMapView('module');
     document.querySelectorAll('.floating-modal').forEach(modal => {
@@ -401,12 +360,39 @@ function openChargingModule(view = 'hotspot') {
     module.classList.add('is-active');
     module.setAttribute('aria-hidden', 'false');
 
-    if (frame.dataset.view !== view || ['simulation', 'scheme-comparison'].includes(view)) {
-        frame.dataset.view = view;
+    if (!frame.hasAttribute('src')) {
+        const moduleUrl = new URL(CHARGING_FRONTEND_BASE);
+        moduleUrl.searchParams.set('embed', '1');
+        moduleUrl.searchParams.set('view', view);
+        moduleUrl.searchParams.set('api', CHARGING_API_BASE);
+        const tiandituKey = new URLSearchParams(window.location.search).get('tdt');
+        if (tiandituKey) moduleUrl.searchParams.set('tdt', tiandituKey);
+        status.textContent = '正在连接分析服务...';
         frame.src = moduleUrl.toString();
-    } else {
-        checkChargingApiStatus();
+    } else if (frame.dataset.ready) {
+        const refresh = view === previousView && ['simulation', 'scheme-comparison'].includes(view);
+        syncChargingFrame(frame, refresh);
+        if (!wasActive) checkChargingApiStatus();
     }
+}
+
+function syncChargingFrame(frame, refresh = false) {
+    frame.contentWindow.postMessage(
+        { type: 'charging-module-route', view: frame.dataset.view, refresh },
+        new URL(CHARGING_FRONTEND_BASE).origin
+    );
+}
+
+function setCurrentAnalysisMenu(view) {
+    const balance = document.getElementById('supply-demand-menu');
+    const actualModule = isSupplyView(view) ? 'supply' : view;
+    for (const link of document.querySelectorAll('[data-analysis-module], [data-supply-view]')) {
+        const current = (link.dataset.analysisModule || link.dataset.supplyView) === actualModule;
+        if (current) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+    }
+    if (view === 'supply-demand' || view === 'community') balance.setAttribute('aria-current', 'page');
+    else balance.removeAttribute('aria-current');
 }
 
 let chargingStatusCheckId = 0;
@@ -441,7 +427,7 @@ async function checkChargingApiStatus() {
 }
 
 function closeChargingModule() {
-    document.getElementById('supply-demand-menu')?.removeAttribute('aria-current');
+    setCurrentAnalysisMenu(null);
     const module = document.getElementById('charging-module');
     module.classList.remove('is-active');
     module.setAttribute('aria-hidden', 'true');
@@ -510,7 +496,8 @@ async function loadTemporalData() {
     return temporalDataPromise;
 }
 
-function openSpatiotemporalModule() {
+function openSpatiotemporalModule({ historyMode = 'push' } = {}) {
+    if (historyMode !== 'none') setAnalysisAddress('temporal');
     closeChargingModule();
     closeOperationsModule();
     closeDataInputModule();
@@ -1365,7 +1352,8 @@ function loadOperationsData() {
     return operationsState.dataPromise;
 }
 
-function openOperationsModule() {
+function openOperationsModule({ historyMode = 'push' } = {}) {
+    if (historyMode !== 'none') setAnalysisAddress('operations', historyMode === 'replace');
     closeChargingModule();
     closeSpatiotemporalModule();
     closeDataInputModule();
@@ -1378,6 +1366,11 @@ function openOperationsModule() {
     module.classList.add('is-active');
     module.setAttribute('aria-hidden', 'false');
     loadOperationsData().catch(() => {});
+}
+
+function returnToOperations() {
+    if (window.history.state?.previousAnalysisView === 'operations') window.history.back();
+    else openOperationsModule({ historyMode: 'replace' });
 }
 
 function closeOperationsModule() {
@@ -1459,7 +1452,8 @@ function formatDataInputDate(value) {
     return String(value).replace('T', ' ').replace(/\.\d+([+-].*)?$/, '$1').slice(0, 19);
 }
 
-function openDataInputModule() {
+function openDataInputModule({ historyMode = 'push' } = {}) {
+    if (historyMode !== 'none') setAnalysisAddress('data-input');
     closeChargingModule();
     closeSpatiotemporalModule();
     closeOperationsModule();
@@ -1779,7 +1773,8 @@ async function loadStorageReports() {
     }
 }
 
-function openStorageModule() {
+function openStorageModule({ historyMode = 'push' } = {}) {
+    if (historyMode !== 'none') setAnalysisAddress('data-storage');
     closeChargingModule();
     closeSpatiotemporalModule();
     closeOperationsModule();
@@ -1842,39 +1837,55 @@ function setMapView(view) {
     document.getElementById('home-map').hidden = view !== 'home';
     document.getElementById('map2d').style.display = view === '2d' ? 'block' : 'none';
     if (view !== '2d') {
-        document.getElementById('result-map-tools').hidden = true;
+        closeSitingResults();
         mapTooltip.setPosition(undefined);
     }
 }
 
-function showHome() {
+function showHome({ historyMode = 'push' } = {}) {
+    if (historyMode !== 'none') setAnalysisAddress(null);
     closeChargingModule();
     closeSpatiotemporalModule();
     closeOperationsModule();
     closeDataInputModule();
     closeStorageModule();
     closeSelectionSidebar();
-    closeModal('modal-result');
     setMapView('home');
 }
 
-document.getElementById('charging-module-frame').addEventListener('load', () => {
-    checkChargingApiStatus();
-});
-
 window.addEventListener('message', (event) => {
-    if (event.origin !== new URL(CHARGING_FRONTEND_BASE).origin) return;
+    const frame = document.getElementById('charging-module-frame');
+    if (event.source !== frame.contentWindow || event.origin !== new URL(CHARGING_FRONTEND_BASE).origin) return;
     if (event.data?.type === 'charging-module-ready') {
+        frame.dataset.ready = 'true';
+        syncChargingFrame(frame);
         checkChargingApiStatus();
+    }
+    if (event.data?.type === 'charging-module-select' &&
+        document.getElementById('charging-module').classList.contains('is-active')) {
+        const current = frame.dataset.view;
+        const next = event.data.view;
+        if ((current === 'hotspot' && next === 'sample') || (isSupplyView(current) && isSupplyView(next))) {
+            openChargingModule(next);
+        }
     }
 });
 
-const initialView = new URLSearchParams(window.location.search).get('view');
-if (initialView === 'temporal') {
-    setTimeout(openSpatiotemporalModule, 0);
-} else if (initialView === 'supply-demand') {
-    setTimeout(() => openChargingModule('supply-demand'), 0);
+function restorePortalView(historyMode) {
+    const requested = new URLSearchParams(window.location.search).get('view');
+    const nativeModules = {
+        temporal: openSpatiotemporalModule, operations: openOperationsModule,
+        'data-input': openDataInputModule, 'data-storage': openStorageModule,
+        selection: openSelectionSidebar
+    };
+    if (Object.hasOwn(nativeModules, requested)) nativeModules[requested]({ historyMode: 'none' });
+    else if (Object.hasOwn(analysisTitles, canonicalAnalysisView(requested))) {
+        openChargingModule(requested, { historyMode });
+    } else if (historyMode === 'none') showHome({ historyMode });
 }
+
+window.addEventListener('popstate', () => restorePortalView('none'));
+setTimeout(() => restorePortalView('replace'), 0);
 
 // ==========================================
 // 2. 初始化 与天地图底图
@@ -1892,18 +1903,68 @@ const candidateLayer = new VectorLayer({ source: new VectorSource() });
 const csvLayer = new VectorLayer({ source: new VectorSource() });
 const poiLayer = new VectorLayer({ source: new VectorSource() });
 const manualLayer = new VectorLayer({ source: new VectorSource() });
-const resultLayer = new VectorLayer({ source: new VectorSource() });
+const resultLayer = new VectorLayer({ source: new VectorSource(), declutter: true });
+const cityBoundaryLayer = createWuhanBoundaryLayer();
+const planningDistrictLayer = new VectorLayer({
+    source: new VectorSource(),
+    visible: false,
+    style: new Style({
+        stroke: new Stroke({color: '#237d7b', width: 3}),
+        fill: new Fill({color: '#73b7a82e'})
+    })
+});
+let planningRegionsRequest;
 const interactiveLayers = [poiLayer, manualLayer, resultLayer];
 const map2d = new OlMap({
     target: 'map2d',
     view: mapView,
     overlays: [mapTooltip],
     layers: [
-        ...createTiandituLayers(), createWuhanBoundaryLayer(),
+        ...createTiandituLayers(), cityBoundaryLayer, planningDistrictLayer,
         coverageLayer, selectedCoverageLayer, candidateLayer, csvLayer,
         ...interactiveLayers
     ]
 });
+
+async function refreshPlanningRegion() {
+    try {
+        planningRegionsRequest ??= fetch(`${API_BASE}/api/community/districts`)
+            .then(response => {
+                if (!response.ok) throw new Error('规划区界不可用');
+                return response.json();
+            })
+            .then(data => new GeoJSON().readFeatures(data, { featureProjection: 'EPSG:3857' }))
+            .catch(error => {
+                planningRegionsRequest = undefined;
+                throw error;
+            });
+        const districts = await planningRegionsRequest;
+        const select = document.getElementById('scheme_region');
+        const names = new Set(Array.from(select.options, option => option.value));
+        for (const feature of districts) {
+            const name = feature.get('name');
+            if (name && !names.has(name)) {
+                select.add(new Option(name, name));
+                names.add(name);
+            }
+        }
+        if (!document.getElementById('selection-sidebar').classList.contains('is-active')) return;
+        const district = districts.find(feature => feature.get('name') === select.value);
+        const source = planningDistrictLayer.getSource();
+        source.clear();
+        planningDistrictLayer.setVisible(Boolean(district));
+        if (district) source.addFeature(district);
+        const extent = district?.getGeometry().getExtent() || cityBoundaryLayer.getSource().getExtent();
+        if (!isEmpty(extent)) mapView.fit(extent, { padding: [35, 35, 35, 35], maxZoom: 14 });
+        else fitMapPoints(districts, 35, 14);
+    } catch (error) {
+        console.warn('规划区界加载失败', error);
+        if (document.getElementById('selection-sidebar').classList.contains('is-active')) {
+            document.getElementById('scheme-guide-feedback').textContent = '规划区界暂时无法加载。';
+        }
+    }
+}
+document.getElementById('scheme_region').addEventListener('change', refreshPlanningRegion);
 
 function fitMapPoints(features, padding = 24, maxZoom = 15) {
     const bounds = createEmpty();
@@ -2029,6 +2090,9 @@ function mapFeatureAtPixel(pixel) {
 
 map2d.on('pointermove', event => {
     const feature = event.dragging ? null : mapFeatureAtPixel(event.pixel);
+    if (document.body.classList.contains('has-siting-results')) {
+        map2d.getViewport().style.cursor = feature?.get('selectSite') ? 'pointer' : '';
+    }
     if (feature?.get('tooltip')) showMapTooltip(feature);
     else mapTooltip.setPosition(undefined);
 });
@@ -2128,6 +2192,54 @@ let activeResultAlgorithm = 'all';
 let showConsensusOnly = false;
 let showCandidatePoints = true;
 let showResultCoverage = true;
+const resultPageSize = 30;
+let resultPage = 0;
+let visibleResultRows = [];
+let coverageRenderKey = '';
+const resultCircleCache = new WeakMap();
+
+function resultNumber(value, precision = 2) {
+    return value != null && value !== '' && Number.isFinite(Number(value)) ? Number(value).toFixed(precision) : '—';
+}
+
+function closeSitingResults() {
+    document.body.classList.remove('has-siting-results');
+    document.getElementById('siting-results').hidden = true;
+    document.getElementById('result-map-tools').hidden = true;
+    [resultLayer, coverageLayer, selectedCoverageLayer, candidateLayer].forEach(layer => layer.setVisible(false));
+}
+
+function resizeSitingMap() {
+    requestAnimationFrame(() => {
+        map2d.updateSize();
+        if (document.body.classList.contains('has-siting-results')) renderResultCoverage();
+    });
+}
+
+function setSitingPanelOpen(panel, content, button, open, openLabel, closeLabel) {
+    panel.classList.toggle('is-collapsed', !open);
+    content.hidden = !open;
+    button.textContent = open ? closeLabel : openLabel;
+    button.setAttribute('aria-expanded', String(open));
+    resizeSitingMap();
+}
+
+function toggleSitingReport(open) {
+    setSitingPanelOpen(document.getElementById('siting-results'), document.getElementById('siting-results-content'),
+        document.getElementById('siting-results-toggle'), open, '展开报告', '收起报告');
+}
+
+function toggleResultMapTools(open) {
+    setSitingPanelOpen(document.getElementById('result-map-tools'), document.getElementById('result-map-content'),
+        document.getElementById('result-map-toggle'), open, '展开图层与详情', '收起');
+}
+
+document.getElementById('siting-results-toggle').addEventListener('click', event => {
+    toggleSitingReport(event.currentTarget.getAttribute('aria-expanded') !== 'true');
+});
+document.getElementById('result-map-toggle').addEventListener('click', event => {
+    toggleResultMapTools(event.currentTarget.getAttribute('aria-expanded') !== 'true');
+});
 
 const algoColorCssMap = {
     'Dynamic Game Theory': '#E45B55',
@@ -2151,7 +2263,9 @@ const poiCategoryNameMap = {
     residential: '居住', commercial: '商业', office: '办公', transport: '交通',
     education: '教育', healthcare: '医疗', public_service: '公共服务', sports: '体育休闲', parking: '停车', fuel: '能源补给', other: '其他'
 };
+const sitingCandidateLabels = { grid_virtual: '网格候选点', manual_selection: '人工选点', uploaded_point: '导入点位' };
 const resultMarkerCache = new Map();
+const resultDotStyles = new Map();
 
 function resultDistanceKm(a, b) {
     const lat = (Number(a.lat) + Number(b.lat)) / 2;
@@ -2243,17 +2357,16 @@ function createResultMarkerImage(color, label, consensus = false) {
 }
 
 function clearSelectedResultSite() {
-    if (selectedResultMarker) {
-        selectedResultMarker.getStyle().setZIndex(0);
-        selectedResultMarker.changed();
-    }
+    const previousMarker = selectedResultMarker;
     selectedResultMarker = null;
+    previousMarker?.changed();
     selectedResultIndex = null;
     selectedConsensusGroupIndex = null;
     selectedCoverageLayer.getSource().clear();
     const detail = document.getElementById('result-site-detail');
     if (detail) detail.hidden = true;
-    document.querySelectorAll('#result-tbody tr').forEach(row => row.classList.remove('is-selected'));
+    document.querySelector('#result-tbody .is-selected')?.classList.remove('is-selected');
+    document.querySelector('#result-tbody [aria-current="true"]')?.removeAttribute('aria-current');
 }
 
 function clearResultMapLayers() {
@@ -2263,6 +2376,7 @@ function clearResultMapLayers() {
     resultLayer.getSource().clear();
     candidateLayer.getSource().clear();
     coverageLayer.getSource().clear();
+    coverageRenderKey = '';
 }
 
 function setResultToggle(buttonId, active) {
@@ -2280,6 +2394,10 @@ function updateResultLayerVisibility() {
     source.clear();
     source.addFeatures(visibleSites);
     candidateLayer.setVisible(showCandidatePoints);
+    visibleResultRows = showConsensusOnly
+        ? resultConsensusGroups.map(group => group.representativeIndex)
+        : currentResults.flatMap((row, index) => activeResultAlgorithm === 'all' || row.algorithm === activeResultAlgorithm ? [index] : []);
+    coverageRenderKey = '';
     renderResultCoverage();
     document.querySelectorAll('#result-algorithm-filters button').forEach(button => {
         button.classList.toggle('is-active', !showConsensusOnly && button.dataset.algorithm === activeResultAlgorithm);
@@ -2287,6 +2405,8 @@ function updateResultLayerVisibility() {
     setResultToggle('result-consensus-toggle', showConsensusOnly);
     setResultToggle('result-candidates-toggle', showCandidatePoints);
     setResultToggle('result-service-toggle', showResultCoverage);
+    resultPage = 0;
+    renderResultPage();
 }
 
 function resultCoverageRadius(item) {
@@ -2295,10 +2415,21 @@ function resultCoverageRadius(item) {
 }
 
 function renderResultCoverage() {
-    coverageLayer.getSource().clear();
-    if (!showResultCoverage) return;
-
-    const visibleMarkers = resultLayer.getSource().getFeatures();
+    const source = coverageLayer.getSource();
+    const markerSource = resultLayer.getSource();
+    const size = map2d.getSize();
+    if (!size?.every(value => value > 0)) return;
+    const total = visibleResultRows.length;
+    const limited = total > 80 && mapView.getZoom() < 12;
+    const note = document.getElementById('result-coverage-hint');
+    const markers = showResultCoverage && !limited ? markerSource.getFeaturesInExtent(mapView.calculateExtent(size)) : [];
+    note.hidden = !showResultCoverage || (!limited && markers.length <= 160);
+    note.textContent = limited ? '放大地图查看覆盖圈。选中点位可单独查看。' : '覆盖圈优先显示当前视野内的点位。';
+    const visibleMarkers = markers.slice(0, 160);
+    const keyForView = visibleMarkers.map(marker => marker.get('resultIndex')).join(',');
+    if (coverageRenderKey === keyForView) return;
+    coverageRenderKey = keyForView;
+    source.clear();
     const circles = [];
     const seen = new Set();
     visibleMarkers.forEach(marker => {
@@ -2311,10 +2442,15 @@ function renderResultCoverage() {
         if (seen.has(key)) return;
         seen.add(key);
         const color = showConsensusOnly ? consensusResultColor : (algoColorCssMap[item.algorithm] || fallbackResultColor);
-        circles.push(coverageFeature(lat, lng, radius, color));
+        if (!resultCircleCache.has(marker)) resultCircleCache.set(marker, coverageFeature(lat, lng, radius, color));
+        circles.push(resultCircleCache.get(marker));
     });
-    coverageLayer.getSource().addFeatures(circles);
+    source.addFeatures(circles);
 }
+
+map2d.on('moveend', () => {
+    if (document.body.classList.contains('has-siting-results')) renderResultCoverage();
+});
 
 function renderResultAlgorithmFilters(results) {
     const container = document.getElementById('result-algorithm-filters');
@@ -2330,23 +2466,46 @@ function renderResultAlgorithmFilters(results) {
 }
 
 function renderCandidatePoints(candidates) {
+    const features = [];
     candidates.forEach(item => {
         const lat = Number(item.lat);
         const lng = Number(item.lng);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-        candidateLayer.getSource().addFeature(pointFeature(lat, lng, candidatePointStyle));
+        features.push(pointFeature(lat, lng, candidatePointStyle));
     });
+    candidateLayer.getSource().addFeatures(features);
 }
 
 function resultMarker(lat, lng, color, label, consensus = false) {
-    return pointFeature(lat, lng, new Style({
+    let numbered;
+    let selected;
+    const dotKey = `${color}-${consensus}`;
+    if (!resultDotStyles.has(dotKey)) {
+        resultDotStyles.set(dotKey, new Style({
+            zIndex: 0,
+            image: new CircleStyle({
+                radius: consensus ? 8 : 6,
+                fill: new Fill({ color }),
+                stroke: new Stroke({ color: '#fbfcff', width: 2 }),
+                declutterMode: 'none'
+            })
+        }));
+    }
+    const dot = resultDotStyles.get(dotKey);
+    const numberedStyle = (active) => new Style({
+        zIndex: active ? 1000 : 1,
         image: new Icon({
             src: createResultMarkerImage(color, label, consensus),
-            width: consensus ? 40 : 35,
-            height: consensus ? 46 : 40,
-            anchor: [.5, .94]
+            width: active ? 40 : consensus ? 37 : 32,
+            anchor: [.5, .94],
+            declutterMode: active ? 'none' : 'declutter'
         })
-    }));
+    });
+    return pointFeature(lat, lng, (feature, resolution) => {
+        if (feature === selectedResultMarker) return selected ??= numberedStyle(true);
+        if (mapView.getZoomForResolution(resolution) < 12) return dot;
+        return numbered ??= [dot, numberedStyle(false)];
+    });
 }
 
 function renderPoiCoverageList(coveragePoi, weight) {
@@ -2358,12 +2517,13 @@ function renderPoiCoverageList(coveragePoi, weight) {
         container.textContent = weight === 0 ? '服务圈内无需求 POI' : '该历史结果暂无覆盖 POI 明细';
         return;
     }
+    const maximum = Number(entries[0][1]);
     container.innerHTML = entries.map(([category, count]) => (
-        `<div class="result-site-poi-row"><span>${escapeHtml(poiCategoryNameMap[category] || category)}</span><strong>${Number(count).toLocaleString('zh-CN')}</strong></div>`
+        `<div class="result-site-poi-row"><span>${escapeHtml(poiCategoryNameMap[category] || category)}</span><i aria-hidden="true" style="--poi-bar:${Number(count) / maximum * 100}%"></i><strong>${Number(count).toLocaleString('zh-CN')}</strong></div>`
     )).join('');
     if (Number.isFinite(weight)) {
         const note = document.createElement('small');
-        note.textContent = `潜在需求权重合计 ${weight}（启发式估计，不代表订单量或电量）`;
+        note.textContent = `潜在需求权重合计 ${weight}`;
         container.appendChild(note);
     }
 }
@@ -2379,9 +2539,8 @@ function selectResultSite(index, options = {}) {
         ? options.consensusGroupIndex
         : null;
     if (marker) {
-        marker.getStyle().setZIndex(1000);
-        marker.changed();
         selectedResultMarker = marker;
+        marker.changed();
     }
     const lat = Number(item.lat);
     const lng = Number(item.lng);
@@ -2393,22 +2552,34 @@ function selectResultSite(index, options = {}) {
             ? '算法共识'
             : '建议核查点';
         document.getElementById('result-site-title').textContent = group
-            ? `${group.algorithms.length} 种算法共识点`
-            : `${algoShortNameMap[item.algorithm] || item.algorithm} · 第 ${resultRanks[index]} 名`;
-        document.getElementById('result-site-score').textContent = Number(item.final_score || 0).toFixed(1);
-        document.getElementById('result-site-weight').textContent = Number(item.base_weight || 0).toFixed(1);
-        document.getElementById('result-site-radius').textContent = radius ? `${radius.toFixed(1)} km` : '--';
+            ? `${index + 1} · ${group.algorithms.length} 种算法共识点`
+            : `${index + 1} · ${algoShortNameMap[item.algorithm] || item.algorithm} · 第 ${resultRanks[index]} 名`;
+        document.getElementById('result-site-weight').textContent = resultNumber(item.base_weight);
+        document.getElementById('result-site-radius').textContent = radius ? `${radius.toFixed(2)} km` : '—';
+        document.getElementById('result-site-coordinates').textContent = `经度 ${resultNumber(item.lng, 5)} · 纬度 ${resultNumber(item.lat, 5)}`;
         document.getElementById('result-site-poi-total').textContent = item.coverage_poi_total != null && Number.isFinite(Number(item.coverage_poi_total))
             ? Number(item.coverage_poi_total).toLocaleString('zh-CN')
             : '--';
         renderPoiCoverageList(item.coverage_poi, item.coverage_poi_weight);
     }
-    document.querySelector(`#result-tbody tr[data-result-index="${index}"]`)?.classList.add('is-selected');
+    const position = visibleResultRows.indexOf(index);
+    if (position >= 0 && Math.floor(position / resultPageSize) !== resultPage) {
+        resultPage = Math.floor(position / resultPageSize);
+        renderResultPage();
+    }
+    const selectedRow = document.querySelector(`#result-tbody tr[data-result-index="${index}"]`);
+    selectedRow?.classList.add('is-selected');
+    selectedRow?.querySelector('button').setAttribute('aria-current', 'true');
+    if (options.fromMap && selectedRow) selectedRow.scrollIntoView({ block: 'nearest' });
+    if (document.getElementById('result-map-content').hidden) toggleResultMapTools(true);
     if (showResultCoverage && radius && Number.isFinite(lat) && Number.isFinite(lng)) {
         const color = group ? consensusResultColor : (algoColorCssMap[item.algorithm] || fallbackResultColor);
         selectedCoverageLayer.getSource().addFeature(coverageFeature(lat, lng, radius, color, true));
     }
-    if (options.flyTo) mapView.setCenter(fromLonLat([lng, lat]));
+    if (options.flyTo && Number.isFinite(lat) && Number.isFinite(lng)) {
+        mapView.animate({ center: marker?.getGeometry().getCoordinates() || fromLonLat([lng, lat]),
+            zoom: Math.max(mapView.getZoom(), 12), duration: 200 });
+    }
 }
 
 function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
@@ -2421,6 +2592,12 @@ function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
     currentCandidatePreview = Array.isArray(candidatePreview) ? candidatePreview : [];
     showHome();
     setMapView('2d');
+    document.body.classList.add('has-siting-results');
+    document.getElementById('siting-results').hidden = false;
+    document.getElementById('result-map-tools').hidden = false;
+    [resultLayer, coverageLayer, selectedCoverageLayer, candidateLayer].forEach(layer => layer.setVisible(true));
+    toggleSitingReport(true);
+    toggleResultMapTools(true);
     map2d.updateSize();
     clearResultMapLayers();
     resultRanks = buildResultRanks(results);
@@ -2433,28 +2610,26 @@ function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
 
     results.forEach((item, index) => {
         const color = algoColorCssMap[item.algorithm] || fallbackResultColor;
-        const marker = resultMarker(Number(item.lat), Number(item.lng), color, resultRanks[index]);
+        const marker = resultMarker(Number(item.lat), Number(item.lng), color, index + 1);
         marker.setProperties({
             algorithm: item.algorithm, resultIndex: index,
-            selectSite: () => selectResultSite(index, { marker })
+            selectSite: () => selectResultSite(index, { marker, fromMap: true })
         });
         resultMarkers.push(marker);
     });
 
     resultConsensusGroups.forEach((group, groupIndex) => {
-        const marker = resultMarker(group.center.lat, group.center.lng, consensusResultColor, group.algorithms.length, true);
+        const marker = resultMarker(group.center.lat, group.center.lng, consensusResultColor, group.representativeIndex + 1, true);
         marker.setProperties({
             resultIndex: group.representativeIndex,
             selectSite: () => selectResultSite(group.representativeIndex, {
-                consensusGroup: group, consensusGroupIndex: groupIndex, marker
+                consensusGroup: group, consensusGroupIndex: groupIndex, marker, fromMap: true
             })
         });
         consensusMarkers.push(marker);
     });
 
     renderResultAlgorithmFilters(results);
-    const resultMapTools = document.getElementById('result-map-tools');
-    if (resultMapTools) resultMapTools.hidden = false;
     const resultMapCount = document.getElementById('result-map-count');
     if (resultMapCount) resultMapCount.textContent = results.length;
     const consensusToggle = document.getElementById('result-consensus-toggle');
@@ -2466,14 +2641,16 @@ function renderResultsOnMap(results, reportName = '', candidatePreview = []) {
     }
     updateResultLayerVisibility();
 
-    fitMapPoints(resultMarkers, 36, 14);
-    renderTable(results);
+    const resultExtent = resultLayer.getSource().getExtent();
+    const mapWidth = map2d.getSize()[0];
+    if (!isEmpty(resultExtent)) {
+        mapView.fit(resultExtent, { padding: [38, 32, 38, Math.min(320, mapWidth * .43)], maxZoom: 14 });
+    }
+    renderResultSummary(results, reportName);
     const firstVisibleIndex = results.findIndex(item => activeResultAlgorithm === 'all' || item.algorithm === activeResultAlgorithm);
     if (firstVisibleIndex >= 0) selectResultSite(firstVisibleIndex);
-    if (reportName) {
-        document.getElementById('result-summary').innerHTML = `已调用历史报告“<b>${escapeHtml(reportName)}</b>”，共 <b>${results.length}</b> 个推荐点位。`;
-    }
-    openModal('modal-result');
+    renderResultCoverage();
+    map2d.getTargetElement().focus({ preventScroll: true });
 }
 
 document.getElementById('result-algorithm-filters')?.addEventListener('click', event => {
@@ -2495,7 +2672,8 @@ document.getElementById('result-consensus-toggle')?.addEventListener('click', ()
 
 document.getElementById('result-candidates-toggle')?.addEventListener('click', () => {
     showCandidatePoints = !showCandidatePoints;
-    updateResultLayerVisibility();
+    candidateLayer.setVisible(showCandidatePoints);
+    setResultToggle('result-candidates-toggle', showCandidatePoints);
 });
 
 document.getElementById('result-service-toggle')?.addEventListener('click', () => {
@@ -2511,7 +2689,8 @@ document.getElementById('result-service-toggle')?.addEventListener('click', () =
             marker
         });
     }
-    updateResultLayerVisibility();
+    renderResultCoverage();
+    setResultToggle('result-service-toggle', showResultCoverage);
 });
 
 document.getElementById('result-site-detail-close')?.addEventListener('click', clearSelectedResultSite);
@@ -2581,41 +2760,52 @@ document.getElementById('calcBtn').addEventListener('click', async () => {
     }
 });
 
-function renderTable(data) {
+function renderResultSummary(data, reportName) {
     const algorithms = [...new Set(data.map(item => item.algorithm).filter(Boolean))];
     document.getElementById('report-algorithm-legend').innerHTML = algorithms.map(algorithm => {
         const color = algoColorCssMap[algorithm] || fallbackResultColor;
         const label = algoShortNameMap[algorithm] || algorithm;
         return `<span><i class="legend-candidate" style="background:${color}"></i>${escapeHtml(label)}</span>`;
     }).join('');
-    const tbody = document.getElementById('result-tbody');
-    tbody.innerHTML = '';
-    data.forEach((item, index) => {
-        const tr = document.createElement('tr');
-        tr.dataset.resultIndex = index;
-        tr.title = '点击定位并查看覆盖 POI';
-        // ★ 这里新增了纬度和经度渲染 ★
-        tr.innerHTML = `
-            <td style="color:#00E5FF">${item.algorithm}</td>
-            <td>${escapeHtml(poiCandidateStyles[item.category]?.label || item.category)}</td>
-            <td>${Number(item.base_weight || 0).toFixed(2)}</td>
-            <td><b>${parseFloat(item.final_score).toFixed(2)}</b></td>
-            <td>${Number(item.lat).toFixed(5)}</td>
-            <td>${Number(item.lng).toFixed(5)}</td>
-        `;
-        tbody.appendChild(tr);
-    });
-    document.getElementById('result-summary').innerHTML = `推演完成，共 <b>${data.length}</b> 条点位建议。点击地图点位可查看估算需求权重和服务圈内的 POI。`;
+    document.getElementById('result-summary').textContent = reportName || currentParameters?.scheme_name || '选址推演结果';
 }
+
+function renderResultPage() {
+    const start = resultPage * resultPageSize;
+    const total = visibleResultRows.length;
+    document.getElementById('result-tbody').innerHTML = visibleResultRows.slice(start, start + resultPageSize).map(index => {
+        const item = currentResults[index];
+        const selected = index === selectedResultIndex;
+        return `<tr data-result-index="${index}" class="${selected ? 'is-selected' : ''}">
+            <th scope="row"><button type="button" ${selected ? 'aria-current="true"' : ''}
+                 aria-label="定位建议点位 ${index + 1}">${index + 1}</button></th>
+            <td>${escapeHtml(algoShortNameMap[item.algorithm] || item.algorithm || '—')}</td>
+            <td>${escapeHtml(poiCandidateStyles[item.category]?.label || sitingCandidateLabels[item.category] || item.category || '—')}</td>
+            <td class="siting-number">${resultNumber(item.base_weight)}</td>
+        </tr>`;
+    }).join('');
+    document.getElementById('result-page-summary').textContent = total
+        ? `${start + 1}–${Math.min(start + resultPageSize, total)} / ${total} 个点位` : '暂无可展示点位';
+    document.getElementById('result-page-prev').disabled = start === 0;
+    document.getElementById('result-page-next').disabled = start + resultPageSize >= total;
+    document.getElementById('siting-results-scroll').scrollTop = 0;
+}
+
+document.getElementById('result-page-prev').addEventListener('click', () => { resultPage--; renderResultPage(); });
+document.getElementById('result-page-next').addEventListener('click', () => { resultPage++; renderResultPage(); });
 
 document.getElementById('result-tbody').addEventListener('click', event => {
     const row = event.target.closest('[data-result-index]');
     if (!row) return;
     const index = Number(row.dataset.resultIndex);
-    showConsensusOnly = false;
-    activeResultAlgorithm = currentResults?.[index]?.algorithm || 'all';
-    updateResultLayerVisibility();
-    selectResultSite(index, { flyTo: true });
+    const groupIndex = showConsensusOnly
+        ? resultConsensusGroups.findIndex(group => group.representativeIndex === index) : -1;
+    selectResultSite(index, {
+        flyTo: true,
+        consensusGroup: resultConsensusGroups[groupIndex],
+        consensusGroupIndex: groupIndex >= 0 ? groupIndex : undefined,
+        marker: consensusMarkers[groupIndex]
+    });
 });
 
 document.getElementById('btnReselect').addEventListener('click', () => {
@@ -2625,16 +2815,12 @@ document.getElementById('btnReselect').addEventListener('click', () => {
     currentCandidatePreview = [];
     resultRanks = [];
     resultConsensusGroups = [];
-    const resultMapTools = document.getElementById('result-map-tools');
-    if (resultMapTools) resultMapTools.hidden = true;
-    
+    closeSitingResults();
+    visibleResultRows = [];
+    resultPage = 0;
     document.getElementById('result-tbody').innerHTML = '';
     document.getElementById('result-summary').innerHTML = '已重置，请重新推演。';
     
-    setMapView('2d');
-    setTimeout(() => map2d.updateSize(), 200);
-    
-    closeModal('modal-result');
     setSchemeGuideStep(4);
     openSelectionSidebar();
 });
@@ -2650,9 +2836,10 @@ document.getElementById('saveReportBtn').addEventListener('click', async () => {
 
     const button = document.getElementById('saveReportBtn');
     const parameters = currentParameters || {};
+    const results = currentResults;
     const algorithms = Array.isArray(parameters.algorithms)
         ? parameters.algorithms
-        : [...new Set(currentResults.map(item => item.algorithm).filter(Boolean))];
+        : [...new Set(results.map(item => item.algorithm).filter(Boolean))];
     button.disabled = true;
     button.textContent = '正在保存...';
     try {
@@ -2663,7 +2850,7 @@ document.getElementById('saveReportBtn').addEventListener('click', async () => {
                 name: reportName.trim(),
                 algorithms,
                 parameters,
-                results: currentResults
+                results
             })
         });
         const payload = await response.json();
@@ -2678,7 +2865,7 @@ document.getElementById('saveReportBtn').addEventListener('click', async () => {
                     report_id: payload.id,
                     report_name: reportName.trim(),
                     parameters,
-                    results: currentResults
+                    results
                 })
             });
             const syncPayload = await syncResponse.json();
@@ -2704,28 +2891,30 @@ document.getElementById('saveReportBtn').addEventListener('click', async () => {
 document.getElementById('exportCsvBtn').addEventListener('click', () => {
     if (!currentResults || currentResults.length === 0) return alert("暂无结果可导出");
     
-    let fileName = prompt("请输入导出文件的名称：", currentParameters?.scheme_name || "充电设施优化推演报告");
+    const fileName = prompt('请输入导出文件的名称：', currentParameters?.scheme_name || '充电设施优化推演报告')?.trim();
     if (!fileName) return;
 
-    let csvContent = "data:text/csv;charset=utf-8,\uFEFF"; 
-    csvContent += "推荐算法,区域类型,基础需求权重,综合推荐指数,纬度,经度\n"; 
-    
-    currentResults.forEach(row => {
-        csvContent += `${row.algorithm},${row.category},${(row.base_weight||0).toFixed(2)},${(row.final_score||0).toFixed(2)},${row.lat},${row.lng}\n`;
-    });
-    
-    const encodedUri = encodeURI(csvContent);
+    const cell = (value) => {
+        const text = String(value ?? '');
+        return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+    };
+    const numberCell = (value) => value == null || value === '' ? '' : resultNumber(value);
+    const records = currentResults.map(row =>
+        [row.algorithm, row.category, numberCell(row.base_weight), numberCell(row.final_score), row.lat, row.lng].map(cell).join(','));
+    const csv = '\uFEFF推荐算法,区域类型,基础需求权重,综合推荐指数,纬度,经度\r\n' + records.join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.href = url;
     link.setAttribute("download", `${fileName}.csv`); 
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
 // Expose the portal actions used by inline navigation handlers.
 Object.assign(window, {
     toggleDropdown, openDataInputModule, openStorageModule, showHome, openChargingModule,
-    openSpatiotemporalModule, openOperationsModule, openSupplyDemandView, openSelectionSidebar,
-    closeModal
+    openSpatiotemporalModule, openOperationsModule, returnToOperations,
+    openSupplyDemandView, openAnalysisLink, openSelectionSidebar,
 });

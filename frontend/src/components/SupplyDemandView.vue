@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import Map from 'ol/Map.js'
 import View from 'ol/View.js'
 import { createTiandituLayers } from '../tianditu.js'
@@ -12,6 +12,7 @@ import 'ol/ol.css'
 import request from '../api/request'
 import Icon from './SupplyIcon.vue'
 import ActivityDemandEvidence from './ActivityDemandEvidence.vue'
+import SupplyDemandAreaPanel from './SupplyDemandAreaPanel.vue'
 import { groupAreas } from '../areaDemand.js'
 
 defineProps({ embedded: Boolean })
@@ -44,7 +45,25 @@ const analysisStageLabel = computed(() => ({
   loading: '正在加载新地图',
 })[analysisStage.value] ?? '正在后台计算')
 const result=shallowRef(null), selected=ref(null), tab=ref('insights'), settings=ref(false)
-const sidebarOpen = ref(true)
+const sidebarOpen = ref(true), sidebarWidth = ref(440)
+const scale = ref('city'), areaId = ref(null), showAreas = ref(false)
+const areaBoundaries = shallowRef(null), areaStatistics = shallowRef(null)
+const areaBusy = ref(false), areaError = ref('')
+const cityResult = shallowRef(null)
+const areaDistrict = computed(() => scale.value === 'district'
+  ? result.value?.district.id || districtId.value || 0 : 0)
+const areaBaseName = computed(() => !areaDistrict.value ? '武汉全域'
+  : result.value?.district.id === areaDistrict.value ? result.value.district.name
+    : regions.value.find(region => region.id === areaDistrict.value)?.name || '当前行政区')
+const areaTaskName = computed(() => result.value?.district.id ? result.value.district.name : '武汉全域')
+const areaOptions = computed(() => areaBoundaries.value?.features ?? [])
+const activeArea = computed(() => areaOptions.value.find(feature => feature.id === areaId.value))
+const areaCoverage = computed(() => areaBoundaries.value?.city_area_m2
+  ? 100 * areaBoundaries.value.covered_area_m2 / areaBoundaries.value.city_area_m2 : null)
+const areaRows = computed(() => showAreas.value && areaDistrict.value === areaStatistics.value?.district_id &&
+  result.value?.task_id === areaStatistics.value?.task_id
+  ? areaStatistics.value?.areas ?? [] : [])
+const areaStats = computed(() => areaRows.value.find(area => area.id === areaId.value))
 const selectedStation = ref(null)
 const showBasemap = ref(true)
 const metric=ref('status'), showGrid=ref(true), showStations=ref(false), showContext=ref(true), showWater=ref(true), opacity=ref(.68)
@@ -88,6 +107,11 @@ const streetId = ref(null)
 
 const districtSource = new VectorSource()
 const streetSource = new VectorSource()
+const analysisAreaSource = new VectorSource()
+const areaOutline = new Style({stroke: new Stroke({color: '#385e6099', width: 1.35, lineDash: [4, 3]})})
+const selectedAreaOutline = new Style({zIndex: 1, stroke: new Stroke({color: '#125a58', width: 3.5})})
+const analysisAreaLayer = new VectorLayer({source: analysisAreaSource, zIndex: 22, visible: false,
+  style: feature => feature.getId() === areaId.value ? selectedAreaOutline : areaOutline})
 
 const districtLayer = new VectorLayer({
   source: districtSource,
@@ -143,7 +167,7 @@ const regionalStats = computed(() => {
 })
 
 function fitRegion(source, id) {
-  const feature = source.getFeatures().find(
+  const feature = source.getFeatureById(id) ?? source.getFeatures().find(
     f => f.get('id') === id
   )
 
@@ -154,6 +178,127 @@ function fitRegion(source, id) {
       maxZoom: 15
     })
   }
+}
+
+let areaRequest, latestCityRequest, resizeObserver
+const boundaryResults = new globalThis.Map()
+const areaResults = new globalThis.Map()
+watch([showAreas, areaDistrict, () => result.value?.task_id], () => {
+  if (showAreas.value) refreshAreas()
+})
+
+function selectArea(id, openOverview = true) {
+  areaId.value = id
+  analysisAreaLayer.changed()
+  selected.value = null
+  selectedCommunity.value = null
+  if (selectedStation.value) selectStation(null)
+  selectionSource.clear()
+  if (id != null) fitRegion(analysisAreaSource, id)
+  else resetView()
+  if (openOverview) openSidebar('overview')
+}
+
+async function refreshAreas() {
+  areaRequest?.abort()
+  const controller = new AbortController()
+  areaRequest = controller
+  const task = scale.value === 'city' && result.value?.district.id ? null : result.value?.task_id
+  const district = areaDistrict.value
+  if (areaBoundaries.value?.district !== district) {
+    areaBoundaries.value = null
+    analysisAreaSource.clear()
+    areaId.value = null
+  }
+  areaBusy.value = true
+  areaError.value = ''
+  try {
+    if (!areaBoundaries.value) {
+      let data = boundaryResults.get(district)
+      if (!data) {
+        const response = await request.get('/api/v1/supply-demand/areas', {
+          params: {district_id: district}, signal: controller.signal, timeout: 30000,
+        })
+        data = {...response.data, district}
+        boundaryResults.set(district, data)
+      }
+      if (disposed || controller.signal.aborted) return
+      areaBoundaries.value = data
+      analysisAreaSource.addFeatures(format.readFeatures(data, {featureProjection: 'EPSG:4326'}))
+    }
+    if (controller.signal.aborted) return
+    if (!task) {
+      areaError.value = '请先加载武汉全域或当前行政区的供需结果，再查看片区。'
+      return
+    }
+    const version = areaBoundaries.value.version
+    const key = `${task}:${version}:${district}`
+    let data = areaResults.get(key)
+    if (!data) {
+      const response = await request.get(`/api/v1/supply-demand/tasks/${task}/areas`, {
+        params: {version, district_id: district}, signal: controller.signal, timeout: 120000,
+      })
+      if (response.data.task_id !== task || response.data.area_version !== version || response.data.district_id !== district) {
+        throw Error('片区统计与当前任务或边界版本不一致')
+      }
+      data = response.data
+      if (areaResults.size >= 16) areaResults.delete(areaResults.keys().next().value)
+      areaResults.set(key, data)
+    }
+    if (!controller.signal.aborted) areaStatistics.value = data
+  } catch (e) {
+    if (!controller.signal.aborted) areaError.value = e.message || '片区统计加载失败'
+  } finally {
+    if (areaRequest === controller) areaBusy.value = false
+  }
+}
+
+async function changeScale() {
+  const requested = scale.value
+  areaRequest?.abort()
+  streetLayer.setVisible(requested === 'district' && !showAreas.value)
+  if (requested === 'district') {
+    form.value.district_id = districtId.value ?? (result.value?.district.id || null)
+    if (result.value?.district.id === 0) changeDistrict(false)
+    openSidebar('overview')
+    return
+  }
+  form.value.district_id = 0
+  districtId.value = null
+  streetId.value = null
+  districtLayer.changed()
+  if (result.value?.district.id !== 0) await openLatestCity()
+  if (scale.value !== requested || disposed) return
+  openSidebar('overview')
+  resetView()
+}
+
+function toggleAreas() {
+  showAreas.value = !showAreas.value
+  analysisAreaLayer.setVisible(showAreas.value)
+  streetLayer.setVisible(scale.value === 'district' && !showAreas.value)
+  if (!showAreas.value) {
+    areaRequest?.abort()
+    areaId.value = null
+    analysisAreaLayer.changed()
+    resetView()
+  }
+  openSidebar('overview')
+}
+
+function resizeSidebar(value) {
+  const available = container.value?.parentElement?.parentElement?.clientWidth ?? 1200
+  sidebarWidth.value = Math.max(310, Math.min(620, available - 380, value))
+}
+
+function startSidebarResize(event) {
+  const handle = event.currentTarget
+  const start = event.clientX
+  const width = handle.parentElement.getBoundingClientRect().width
+  handle.setPointerCapture(event.pointerId)
+  const move = e => resizeSidebar(width + start - e.clientX)
+  handle.addEventListener('pointermove', move)
+  handle.addEventListener('lostpointercapture', () => handle.removeEventListener('pointermove', move), {once: true})
 }
 
 function changeDistrict(openOverview = true) {
@@ -193,10 +338,11 @@ function changeStreet() {
   openSidebar('overview')
 }
 
-let regionalVersion = 0
+let regionalVersion = 0, regionalRequest
 
 async function loadRegional(data) {
   const version = ++regionalVersion
+  regionalRequest?.abort()
 
   regionalData.value = null
   streetId.value = null
@@ -208,11 +354,12 @@ async function loadRegional(data) {
   if (data.district.id !== 0) return
 
   regionalBusy.value = true
+  regionalRequest = new AbortController()
 
   try {
     const response = await request.get(
       `/api/v1/supply-demand/tasks/${data.task_id}/regional`,
-      {timeout: 120000}
+      {timeout: 120000, signal: regionalRequest.signal}
     )
 
     if (disposed || version !== regionalVersion) return
@@ -393,7 +540,9 @@ const stationLoads = computed(() => {
   }
 })
 const stats=computed(()=>result.value?.statistics||{})
-const regionName = computed(() => regionalStats.value?.name || result.value?.district.name || '武汉市')
+const regionName = computed(() => showAreas.value
+  ? activeArea.value?.properties.name || `${areaBaseName.value} · 片区`
+  : regionalStats.value?.name || result.value?.district.name || '武汉市')
 const totalArea=computed(()=>Object.values(stats.value.area_m2||{}).reduce((a,b)=>a+b,0))
 const priorityCount=computed(()=>stats.value.priority_grid_count??((stats.value.counts?.insufficient||0)+(stats.value.counts?.no_supply||0)))
 const priorityPercent=computed(()=>totalArea.value?100*(stats.value.priority_area_m2??((stats.value.area_m2?.insufficient||0)+(stats.value.area_m2?.no_supply||0)))/totalArea.value:null)
@@ -402,7 +551,11 @@ const weakServiceRanking=computed(()=>cells.value.filter(f=>f.properties.status=
 const maxValue=computed(()=>Math.max(1,...cells.value.map(f=>f.properties[metric.value]||0)))
 const activeSource=computed(()=>result.value ? result.value.population_source : sources.value[0])
 const populationMode=computed(()=>result.value?(result.value.parameters.population_method||'building'):'raster')
-const isDirty=computed(()=>result.value && JSON.stringify(form.value) !== loadedSettings.value)
+const isDirty = computed(() => result.value && JSON.stringify({
+  ...form.value,
+  district_id: scale.value === 'district' ? form.value.district_id : result.value.district.id,
+}) !== loadedSettings.value)
+const canAnalyze = computed(() => !busy.value && form.value.district_id != null)
 const gridStyles = new globalThis.Map()
 const layer=new VectorLayer({source,opacity:opacity.value,style:f=>{
   const p=f.getProperties();const status=p.service_status||p.status;let color=colors[status]||'#ccd1ce'
@@ -519,6 +672,8 @@ async function loadContext(id, boundaryOnly = false) {
 }
 function display(data, scope = data.district.id) {
   if (disposed) return
+  if (data.district.id === 0) cityResult.value = data
+  else scale.value = 'district'
   result.value = data
   loadSettings(data)
   if (scope !== data.district.id) {
@@ -548,7 +703,8 @@ function display(data, scope = data.district.id) {
   nextTick(() => {
     if (disposed || !source.getFeatures().length) return
     map.updateSize()
-    map.getView().fit(source.getExtent(), {padding: [24,34,30,34], maxZoom: 14})
+    if (showAreas.value && areaId.value != null) fitRegion(analysisAreaSource, areaId.value)
+    else map.getView().fit(source.getExtent(), {padding: [24,34,30,34], maxZoom: 14})
   })
   layer.changed()
   stationLayer.changed()
@@ -586,13 +742,21 @@ function loadSettings(data) {
 
 async function openLatestCity() {
   try {
-    const {data} = await request.get('/api/v1/supply-demand/city-jobs/latest')
-    if (data.task_id && !disposed && !busy.value) {
-      const saved = await request.get(`/api/v1/supply-demand/tasks/${data.task_id}`, {
-        params: {view:'map'}, timeout:30000,
-      })
-      const scope = form.value.district_id
-      if (!busy.value && (scope === 0 || !result.value)) display(saved.data, scope)
+    latestCityRequest ??= (async () => {
+      if (cityResult.value) return cityResult.value
+      const {data} = await request.get('/api/v1/supply-demand/city-jobs/latest')
+      if (data.task_id && !disposed && !busy.value) {
+        const saved = await request.get(`/api/v1/supply-demand/tasks/${data.task_id}`, {
+          params: {view:'map'}, timeout:30000,
+        })
+        return saved.data
+      }
+    })().finally(() => { latestCityRequest = null })
+    const data = await latestCityRequest
+    if (!data || disposed || busy.value) return
+    cityResult.value = data
+    if (result.value?.task_id !== data.task_id && (scale.value !== 'district' || !result.value)) {
+      display(data, form.value.district_id ?? 0)
     }
   } catch {
     // Older backends and installations without a saved global result can run a fresh analysis.
@@ -600,13 +764,14 @@ async function openLatestCity() {
 }
 
 function selectRegion() {
-  changeRegion()
   const id = form.value.district_id
   if (result.value?.district.id === 0) {
     districtId.value = id || null
     changeDistrict()
   } else if (id === 0 && !loadingSaved.value) {
     openLatestCity()
+  } else {
+    changeRegion()
   }
 }
 
@@ -638,7 +803,7 @@ async function loadCityJob(taskId) {
 }
 
 async function analyze() {
-  if (form.value.district_id == null || busy.value) return
+  if (!canAnalyze.value) return
   if (!(form.value.activity_radius_m >= 500 && form.value.activity_radius_m <= 20000)) {
     settings.value = true
     error.value = '活动 POI 搜索半径须为 0.5–20 公里。'
@@ -681,7 +846,8 @@ function download() {
   a.click()
 }
 function resetView() {
-  if (streetId.value != null) fitRegion(streetSource, streetId.value)
+  if (showAreas.value && areaId.value != null) fitRegion(analysisAreaSource, areaId.value)
+  else if (streetId.value != null) fitRegion(streetSource, streetId.value)
   else if (districtId.value != null && regionalStats.value) fitRegion(districtSource, districtId.value)
   else {
     const extent = source.getFeatures().length ? source.getExtent() : contextSource.getExtent()
@@ -690,14 +856,24 @@ function resetView() {
 }
 onMounted(async()=>{
   map=new Map({target:container.value,layers:[basemap,contextLayer,layer,waterLayer,boundaryLayer,mapLabels,createWuhanBoundaryLayer('EPSG:4326'),residentialLayer,stationLayer,selectionLayer,
-districtLayer,streetLayer],view:new View({projection:'EPSG:4326',center:[114.3,30.6],zoom:11})})
+districtLayer,streetLayer,analysisAreaLayer],view:new View({projection:'EPSG:4326',center:[114.3,30.6],zoom:11})})
+  resizeObserver = new ResizeObserver(() => map.updateSize())
+  resizeObserver.observe(container.value)
   map.on('singleclick', e => {
     if (metric.value === 'station_load') {
       const station = map.forEachFeatureAtPixel(e.pixel, f => f.getProperties(), {
         layerFilter: l => l === stationLayer, hitTolerance: 4,
       })
       selectStation(station || null)
-      return
+      if (station || !showAreas.value) return
+    }
+    if (showAreas.value) {
+      const area = analysisAreaSource.getFeaturesAtCoordinate(e.coordinate)[0]
+      if (area && area.getId() !== areaId.value) {
+        selectArea(area.getId())
+        return
+      }
+      if (metric.value === 'station_load') return
     }
     selectedCommunity.value=map.forEachFeatureAtPixel(e.pixel,(f,l)=>l===residentialLayer&&f.get('kind')==='community'?f.getProperties():undefined)||null
     const feature=map.forEachFeatureAtPixel(e.pixel,(f,l)=>l===layer?f:undefined)
@@ -739,13 +915,19 @@ districtLayer,streetLayer],view:new View({projection:'EPSG:4326',center:[114.3,3
     if (job && !task) busy.value = false
   }
 })
-onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
+onBeforeUnmount(()=>{
+  disposed = true
+  contextVersion++
+  areaRequest?.abort()
+  regionalRequest?.abort()
+  resizeObserver?.disconnect()
+  map?.setTarget(undefined)
+})
 </script>
 
 <template>
 <div class="sd-workspace">
   <nav class="sd-rail" aria-label="分析导航">
-    <a class="sd-brand" href="/" title="返回平台" aria-label="返回平台"><Icon name="layers" :size="23"/></a>
     <button :class="{active:sidebarOpen&&tab==='insights'&&!settings}" @click="openSidebar('insights')"><Icon name="grid"/><span>洞察</span></button>
     <button :class="{active:sidebarOpen&&tab==='overview'&&!settings}" @click="openSidebar('overview')"><Icon name="chart"/><span>统计</span></button>
     <button :class="{active:sidebarOpen&&tab==='layers'&&!settings}" @click="openSidebar('layers')"><Icon name="layers"/><span>图层</span></button>
@@ -754,22 +936,34 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
     <button :disabled="!result" @click="download"><Icon name="download"/><span>导出</span></button>
   </nav>
   <div class="sd-body">
-    <header class="sd-header">
-      <h1 v-if="!embedded">城市充电供需平衡概览</h1>
-      <nav v-if="result" class="sd-map-views" aria-label="地图视图">
-        <button v-for="m in metrics"
-          :key="m.key" type="button" :aria-pressed="metric===m.key" @click="selectMetric(m.key)">{{m.label}}</button>
-      </nav>
+    <h1 v-if="!embedded" class="sd-standalone-title">城市充电供需平衡概览</h1>
+    <div class="sd-header" role="group" aria-label="供需分析工具栏">
       <div class="sd-actions">
-        <label class="sd-region">
+        <label class="sd-region"><span>分析尺度</span>
+          <select v-model="scale" aria-label="分析尺度" :disabled="busy || loadingSaved" @change="changeScale">
+            <option value="city">武汉全域</option>
+            <option value="district">行政区</option>
+          </select>
+        </label>
+        <label v-if="scale === 'district'" class="sd-region"><span>行政区</span>
           <select v-model="form.district_id" aria-label="分析范围" :disabled="busy" @change="selectRegion">
-            <option :value="0">武汉全域</option>
+            <option :value="null">选择行政区</option>
             <option v-for="region in regions.filter(region => region.id !== 0)"
                     :key="region.id" :value="region.id">{{region.name}}</option>
           </select>
         </label>
+        <button class="sd-secondary" type="button" :aria-pressed="showAreas" :disabled="!result" @click="toggleAreas">
+          {{showAreas ? '返回区域概览' : '查看片区'}}
+        </button>
+        <label v-if="showAreas" class="sd-region"><span>片区</span>
+          <select :value="areaId ?? ''" aria-label="选择片区" :disabled="!areaOptions.length"
+                  @change="selectArea($event.target.value === '' ? null : Number($event.target.value))">
+            <option value="">选择片区</option>
+            <option v-for="feature in areaOptions" :key="feature.id" :value="feature.id">{{feature.properties.name}}</option>
+          </select>
+        </label>
 
-        <label v-if="result?.district.id === 0 && districtId != null && streetOptions.length" class="sd-region">
+        <label v-if="!showAreas && result?.district.id === 0 && districtId != null && streetOptions.length" class="sd-region">
             <select v-model="streetId"
                     aria-label="街道统计范围" :disabled="busy"
                     @change="changeStreet">
@@ -782,17 +976,22 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
             </select>
         </label>
 
+        <nav v-if="result" class="sd-map-views" aria-label="地图视图">
+          <button v-for="m in metrics" :key="m.key" type="button" :aria-pressed="metric===m.key"
+                  @click="selectMetric(m.key)">{{m.label}}</button>
+        </nav>
         <button class="sd-secondary sd-settings-toggle" @click="settings=!settings"><Icon name="sliders" :size="16"/>分析设置</button>
-        <button class="sd-primary" :disabled="busy||form.district_id==null" @click="analyze"><span :class="{'sd-spin':busy}"><Icon :name="busy?'target':'bolt'" :size="17"/></span>{{busy ? '正在计算' : form.district_id === 0 ? '运行分析' : '运行区级分析'}}</button>
+        <button class="sd-primary" :disabled="!canAnalyze"
+                @click="analyze"><span :class="{'sd-spin':busy}"><Icon :name="busy?'target':'bolt'" :size="17"/></span>{{busy ? '正在计算' : scale === 'district' ? '运行区级分析' : '运行分析'}}</button>
         <button class="sd-secondary" type="button" aria-controls="sd-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen">{{sidebarOpen?'收起侧栏':'展开侧栏'}}</button>
       </div>
-    </header>
+    </div>
     <div v-if="regionsError" class="sd-alert" role="alert">{{regionsError}}</div>
     <div v-if="error" class="sd-alert" role="alert"><Icon name="info" :size="17"/>{{error}}<button @click="error=''">×</button></div><div v-if="result&&!result.water_mask" class="sd-dirty">旧结果尚未扣除水域，请点击“运行分析”重新计算。</div><div v-if="result&&!result.classification" class="sd-dirty">这是旧版需求圈结果，尚未区分需求高低，请重新运行分析。</div><div v-if="result&&result.district.id!==0&&!result.residential_context" class="sd-dirty">旧任务未含住宅统计及分担情景，请重新运行分析。</div><div v-if="result&&!result.activity_model" class="sd-dirty">这是历史居民需求结果，未含到访需求。选择“居民＋POI活动分配”并重新运行可生成新版结果。</div><div v-if="isDirty" class="sd-dirty">{{districtId != null ? '当前按已有全域结果查看分区统计。点击“运行区级分析”按所选区重新计算。' : '分析范围或参数已修改，当前显示上次结果。请运行分析以更新。'}}</div>
     <div v-if="busy && result" class="sd-dirty" role="status">
       {{analysisStageLabel}}，当前可继续查看上次结果。
     </div>
-    <div class="sd-content" :class="{'sd-map-only':!sidebarOpen}">
+    <div class="sd-content" :class="{'sd-map-only':!sidebarOpen}" :style="{'--sd-sidebar-width': `${sidebarWidth}px`}">
       <section class="sd-map-panel" aria-label="供需分析地图"><div ref="container" class="sd-map"></div><div class="sd-map-title"><i class="sd-live"></i>{{regionName}}<span></span>{{result?.parameters.grid_size||form.grid_size}}m 规则网格</div><details class="sd-legend" open><summary>{{metric==='status'?'供需分级':'站点负荷'}}</summary><template v-if="metric==='status'"><template v-if="result?.network">
           <div v-for="level in balanceLegend" :key="level.label"><i :style="{background:level.color}"></i>{{level.label}}<span>{{level.count}} 格</span></div>
           <div><i :style="roadHatch.swatch"></i>路网接入不足</div>
@@ -845,15 +1044,24 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
                 </label>
               </details>
               <p class="sd-note">平台为所选范围使用 {{form.grid_size}} 米网格。模型参数见「数据依据」。</p>
-              <button class="sd-primary sd-full" :disabled="form.district_id==null">
+              <button class="sd-primary sd-full" :disabled="!canAnalyze">
                 {{busy?'计算中…':'应用参数并计算'}}<Icon name="arrow" :size="16"/>
               </button>
             </fieldset>
           </form>
         </div>
       </section>
-      <aside v-show="sidebarOpen" id="sd-sidebar" class="sd-sidebar"><div class="sd-tabs"><button v-for="t in tabs" :key="t.key" :class="{active:tab===t.key}" @click="tab=t.key">{{t.label}}</button></div><div class="sd-sidebar-scroll">
-        <template v-if="tab==='overview'">
+      <aside v-show="sidebarOpen" id="sd-sidebar" class="sd-sidebar">
+        <div class="sd-sidebar-resize" role="separator" aria-label="调整分析面板宽度" aria-orientation="vertical"
+             tabindex="0" :aria-valuenow="sidebarWidth" @pointerdown="startSidebarResize"
+             @keydown.left.prevent="resizeSidebar(sidebarWidth + 20)" @keydown.right.prevent="resizeSidebar(sidebarWidth - 20)"></div>
+        <div class="sd-tabs"><button v-for="t in tabs" :key="t.key" :class="{active:tab===t.key}" @click="tab=t.key">{{t.label}}</button></div><div class="sd-sidebar-scroll">
+        <SupplyDemandAreaPanel v-if="showAreas && (tab==='overview' || (tab==='insights' && !selected && !selectedStation))"
+          :name="activeArea?.properties.name" :stats="areaStats" :areas="areaRows" :selected-id="areaId"
+          :busy="areaBusy" :error="areaError" :coverage="areaCoverage" :grid-size="result?.parameters.grid_size"
+          :scope="areaBaseName" :task-scope="areaTaskName"
+          @select="selectArea" @retry="refreshAreas" />
+        <template v-if="tab==='overview' && !showAreas">
           <p v-if="regionalBusy" class="sd-note">
             正在加载分区域统计……
           </p>
@@ -971,7 +1179,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
             </button>
             <p v-if="!stationLoads.top.length" class="sd-note">当前情景下没有站点获分配。</p>
           </section>
-          <section v-if="metric==='status' && areas.length" class="sd-section">
+          <section v-if="!showAreas && metric==='status' && areas.length" class="sd-section">
             <h2>片区供需 · 按缺口排序</h2>
             <p class="sd-note">约 3 km 见方，按可评估网格汇总。点击片区定位，单位为次/天。</p>
             <div class="area-list">
@@ -982,7 +1190,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
               <button v-if="areas.length > areaLimit" type="button" @click="areaLimit += listPageSize">显示更多片区</button>
             </div>
           </section>
-          <section v-if="metric==='status' && result?.network" class="sd-section sd-network-screen">
+          <section v-if="!showAreas && metric==='status' && result?.network" class="sd-section sd-network-screen">
             <h2>服务缺口与待核查网格</h2>
             <div v-for="group in screeningGroups" :key="group.status" class="sd-network-group">
               <span class="sd-network-dot" :style="group.swatch"></span>{{group.label}} · {{number(group.grids.length)}} 格
@@ -1029,7 +1237,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
           <dt v-if="result.classification">高需求分界</dt><dd v-if="result.classification">{{number(result.classification.high_demand_threshold_per_km2,2)}} 次/km²/天</dd>
           <dt v-if="populationMode==='building'">建筑占地人口系数</dt><dd v-if="populationMode==='building'">{{number(result.parameters.persons_per_footprint_m2,4)}} 人/m²</dd>
         </dl><p v-for="w in result?.warnings||[]" :key="w" class="sd-evidence-item">{{w}}</p><p v-if="!result" class="sd-note">运行分析后显示本次计算说明。</p></section><section v-if="result" class="sd-section"><h2>结果追溯</h2><p class="sd-note">{{result.model_version}}</p><code>{{result.task_id}}</code><p class="sd-note">{{new Date(result.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}}</p><button class="sd-secondary sd-full" @click="download"><Icon name="download" :size="16"/>导出结果与参数</button></section></template>
-        <template v-else><section class="sd-section"><h2>地图图层</h2><label class="sd-toggle"><span><Icon name="layers"/>天地图底图与注记</span><input v-model="showBasemap" type="checkbox" @change="toggleBasemap"></label><label class="sd-toggle"><span><Icon name="layers"/>住宅用地与小区点（紫色）</span><input v-model="showResidential" type="checkbox" @change="residentialLayer.setVisible(showResidential)"></label><label class="sd-toggle"><span><Icon name="grid"/>供需分析网格</span><input v-model="showGrid" type="checkbox" @change="layer.setVisible(showGrid)"></label><label class="sd-opacity">图层不透明度<b>{{Math.round(opacity*100)}}%</b><input v-model.number="opacity" type="range" min="0" max="1" step="0.05" @input="layer.setOpacity(opacity)"></label><label class="sd-toggle"><span><Icon name="bolt"/>筛选充电站</span><input v-model="showStations" type="checkbox" @change="stationLayer.setVisible(showStations)"></label><label class="sd-toggle"><span><Icon name="layers"/>本地道路与水系</span><input v-model="showContext" type="checkbox" @change="toggleContext"></label><label v-if="result?.water_mask" class="sd-toggle"><span><Icon name="layers"/>水域排除范围</span><input v-model="showWater" type="checkbox" @change="waterLayer.setVisible(showWater)"></label><p class="sd-note">底图与地名注记由天地图提供，分析图层来自平台空间数据库。地图以 WGS84 显示，距离与面积采用米制投影计算。</p></section><section class="sd-section"><h2>专题地图</h2><button v-for="m in metrics" :key="m.key" class="sd-metric-option" :class="{active:metric===m.key}" @click="selectMetric(m.key)"><Icon name="layers" :size="17"/>{{m.label}}<Icon v-if="metric===m.key" name="check" :size="16"/></button></section></template>
+        <template v-else-if="tab==='layers'"><section class="sd-section"><h2>地图图层</h2><label class="sd-toggle"><span><Icon name="layers"/>天地图底图与注记</span><input v-model="showBasemap" type="checkbox" @change="toggleBasemap"></label><label class="sd-toggle"><span><Icon name="layers"/>住宅用地与小区点（紫色）</span><input v-model="showResidential" type="checkbox" @change="residentialLayer.setVisible(showResidential)"></label><label class="sd-toggle"><span><Icon name="grid"/>供需分析网格</span><input v-model="showGrid" type="checkbox" @change="layer.setVisible(showGrid)"></label><label class="sd-opacity">图层不透明度<b>{{Math.round(opacity*100)}}%</b><input v-model.number="opacity" type="range" min="0" max="1" step="0.05" @input="layer.setOpacity(opacity)"></label><label class="sd-toggle"><span><Icon name="bolt"/>筛选充电站</span><input v-model="showStations" type="checkbox" @change="stationLayer.setVisible(showStations)"></label><label class="sd-toggle"><span><Icon name="layers"/>本地道路与水系</span><input v-model="showContext" type="checkbox" @change="toggleContext"></label><label v-if="result?.water_mask" class="sd-toggle"><span><Icon name="layers"/>水域排除范围</span><input v-model="showWater" type="checkbox" @change="waterLayer.setVisible(showWater)"></label><p class="sd-note">底图与地名注记由天地图提供，分析图层来自平台空间数据库。地图以 WGS84 显示，距离与面积采用米制投影计算。</p></section><section class="sd-section"><h2>专题地图</h2><button v-for="m in metrics" :key="m.key" class="sd-metric-option" :class="{active:metric===m.key}" @click="selectMetric(m.key)"><Icon name="layers" :size="17"/>{{m.label}}<Icon v-if="metric===m.key" name="check" :size="16"/></button></section></template>
       </div><footer class="sd-sidebar-footer"><i class="sd-live"></i>{{populationMode==='raster'?'人口栅格驱动':'建筑代理估算'}}<span>需求模式 · {{result?.activity_model?'活动分配 v1':result?.residential_context?'v5':result?.classification?'v4':result?.water_mask?'v3':'v2'}}</span></footer></aside>
     </div>
   </div>
@@ -1037,7 +1245,7 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
 </template>
 
 <style scoped>
-.sd-workspace{--ink:var(--workspace-text);--muted:var(--workspace-text-soft);--line:var(--workspace-line);display:flex;height:100dvh;min-height:0;background:var(--workspace-bg);color:var(--ink);color-scheme:dark;font-family:'Segoe UI','Microsoft YaHei',sans-serif;font-size:13px}.sd-workspace *{box-sizing:border-box}.sd-workspace button,.sd-workspace select,.sd-workspace input{font:inherit}.sd-workspace button{cursor:pointer}.sd-workspace button:disabled{opacity:.5;cursor:default}.sd-rail{width:58px;flex-shrink:0;background:var(--workspace-bg);color:var(--workspace-text-soft);display:flex;align-items:center;flex-direction:column;padding:12px 5px;gap:6px;overflow:auto}.sd-brand{color:var(--workspace-text);margin-bottom:7px}.sd-rail>button{border:0;background:transparent;color:inherit;width:46px;min-height:48px;flex-shrink:0;border-radius:9px;display:flex;gap:7px;flex-direction:column;align-items:center;justify-content:center;font-size:10px;letter-spacing:1px}.sd-rail>button.active,.sd-rail>button:hover{background:var(--workspace-accent-soft);color:var(--workspace-accent)}.sd-body{display:flex;flex-direction:column;min-width:0;flex:1}.sd-header{min-height:54px;flex-shrink:0;background:var(--workspace-surface);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 16px;border-bottom:1px solid var(--line)}.sd-actions{display:flex;gap:10px;align-items:center}.sd-region{display:flex;align-items:center;gap:7px;border:1px solid var(--line);padding:0 10px;border-radius:7px;height:37px;color:var(--workspace-accent)}.sd-region select{border:0;background:var(--workspace-surface);color:var(--ink);max-width:135px}.sd-primary,.sd-secondary{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:6px;padding:10px 14px;font-size:11px;white-space:nowrap}.sd-primary{background:var(--workspace-accent);color:var(--workspace-bg);border:1px solid var(--workspace-accent);box-shadow:0 3px 5px rgb(0 0 0 / 15%)}.sd-primary:hover{background:#72dbe5}.sd-secondary{background:var(--workspace-surface);color:var(--workspace-text-soft);border:1px solid var(--workspace-line)}.sd-primary span{display:flex}.sd-kpi{background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:9px;box-shadow:0 2px 3px rgb(0 0 0 / 8%);min-height:106px;padding:16px 19px;display:flex;flex-direction:column;justify-content:center;gap:7px;min-width:0}.sd-kpi>span{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:600;color:var(--workspace-text-soft)}.sd-kpi>span svg{color:var(--workspace-accent)}.sd-kpi>strong{font-size:29px;font-weight:650;letter-spacing:-1px;line-height:1}.sd-kpi em{font-size:11px;font-weight:400;font-style:normal;margin-left:5px;color:var(--workspace-text-soft)}.sd-kpi small{color:var(--workspace-text-soft);font-size:10px}.sd-score{flex-direction:row;gap:14px;align-items:center;justify-content:flex-start;padding-left:15px}.sd-score>div:last-child{display:flex;flex-direction:column;gap:7px}.sd-score span{font-size:10px;white-space:nowrap}.sd-score b{font-size:12px;color:var(--workspace-orange)}.sd-ring{width:62px;height:62px;flex-shrink:0;border-radius:50%;padding:5px;background:conic-gradient(var(--workspace-orange) var(--progress),var(--workspace-green) 0);display:grid;place-items:center}.sd-ring strong{display:flex;align-items:baseline;justify-content:center;width:52px;height:52px;line-height:52px;background:var(--workspace-surface);border-radius:50%;font-size:23px;font-weight:600;letter-spacing:-1px}.sd-ring small{font-size:10px;margin-left:2px}.sd-content{display:grid;grid-template-columns:minmax(0,1fr) 322px;min-height:0;flex:1;border-top:1px solid var(--line)}.sd-map-panel{position:relative;min-height:0;overflow:hidden;border-right:1px solid var(--workspace-line);background:#dfe5e8}.sd-map{position:absolute;inset:0;background:radial-gradient(ellipse at 40% 40%,#eef2f3,#dfe5e8)}.sd-map-title{position:absolute;top:17px;left:18px;display:flex;align-items:center;gap:8px;padding:10px 13px;background:rgb(13 25 36 / 95%);border:1px solid var(--workspace-line);border-radius:7px;box-shadow:0 2px 12px rgb(0 0 0 / 16%);font-size:11px;color:var(--workspace-text-soft);max-width:calc(100% - 80px)}.sd-live{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--workspace-green);flex-shrink:0}.sd-map-title>span{height:13px;width:1px;background:var(--workspace-line);margin:0 3px}.sd-legend{position:absolute;left:14px;top:60px;padding:9px 10px;background:rgb(13 25 36 / 96%);box-shadow:0 4px 20px rgb(0 0 0 / 20%);border:1px solid var(--workspace-line);border-radius:8px;width:184px;max-height:calc(100% - 90px);overflow:auto}.sd-legend summary{font-size:11px;font-weight:650;cursor:pointer}.sd-legend:not([open]){width:max-content;max-width:184px}.sd-legend>div{font-size:10px;margin:6px 0;color:var(--workspace-text-soft);display:flex;align-items:center;gap:7px}.sd-legend>div span{font-size:9px;color:var(--workspace-text-soft);margin-left:auto}.sd-legend i{width:10px;height:10px;display:inline-block;border-radius:2px;flex-shrink:0}.sd-gradient{height:8px;border-radius:3px;background:linear-gradient(90deg,#e0efe4,#226f5a)}.sd-fit{position:absolute;right:17px;top:17px;width:35px;height:35px;border:1px solid var(--workspace-line);border-radius:7px;background:var(--workspace-surface);color:var(--workspace-accent);display:grid;place-items:center}.sd-map-footer{position:absolute;bottom:14px;left:18px;right:17px;display:flex;justify-content:space-between;gap:10px;align-items:center;pointer-events:none}.sd-map-footer>span{font-size:9px;color:var(--workspace-text-soft);background:rgb(13 25 36 / 91%);padding:7px 9px;border-radius:5px}.sd-segments{display:flex;background:rgb(13 25 36 / 96%);border:1px solid var(--workspace-line);border-radius:7px;padding:4px;box-shadow:0 2px 12px rgb(0 0 0 / 18%);pointer-events:auto}.sd-segments button{border:0;background:transparent;padding:8px 14px;font-size:10px;color:var(--workspace-text-soft);border-radius:4px}.sd-segments button.active{background:var(--workspace-accent-soft);color:var(--workspace-accent);font-weight:650}.sd-map-panel :deep(.ol-zoom){left:auto;right:17px;top:66px;background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:6px;padding:3px}.sd-map-panel :deep(.ol-zoom button){background:var(--workspace-surface);color:var(--workspace-accent);font-size:18px;font-weight:400;width:28px;height:28px}.sd-map-panel :deep(.ol-rotate){top:140px;right:17px}.sd-sidebar{background:var(--workspace-bg-raised);display:flex;flex-direction:column;min-height:0;min-width:0}.sd-tabs{display:flex;justify-content:space-around;border-bottom:1px solid var(--line);padding:0 14px;height:48px;flex-shrink:0}.sd-tabs button{background:none;border:0;border-bottom:2px solid transparent;font-size:10px;letter-spacing:1px;padding:0 9px;color:var(--workspace-text-soft)}.sd-tabs button.active{border-color:var(--workspace-accent);color:var(--workspace-accent);font-weight:700}.sd-sidebar-scroll{overflow:auto;flex:1;padding:0 15px 15px;scrollbar-width:thin;scrollbar-color:var(--workspace-line) transparent}.sd-section{padding:20px 0 15px;border-bottom:1px solid var(--line)}.sd-section h2,.sd-selection h2{font-size:12px;margin:0 0 8px;font-weight:650}.sd-section-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.sd-section-title>span{font-size:9px;color:var(--workspace-text-soft)}.sd-caption{font-size:10px;color:var(--workspace-text-soft);line-height:1.7;margin:0 0 12px}.sd-ranking-head{display:grid;grid-template-columns:1.25fr .7fr .8fr;font-size:9px;align-items:center;padding:7px 0;color:var(--workspace-text-soft);border-bottom:1px solid var(--line)}.sd-ranking-head span:not(:first-child){text-align:right}.sd-rank-row{display:grid;grid-template-columns:1.25fr .7fr .8fr;align-items:center;width:100%;padding:12px 0;border:0;border-bottom:1px solid var(--workspace-line);background:transparent;color:var(--workspace-text-soft);font-size:10px;text-align:left}.sd-rank-row:hover{background:var(--workspace-surface-soft)}.sd-rank-row>span:first-child{display:flex;align-items:center;gap:9px}.sd-rank-row small{color:var(--workspace-text-soft);font-size:9px;width:8px}.sd-rank-row b{justify-self:end;padding:4px 8px;border-radius:4px;color:var(--workspace-red);background:rgb(221 117 108 / 12%);font-weight:600}.sd-rank-row>span:last-child{text-align:right}.sd-text-button{border:1px solid var(--workspace-line);background:var(--workspace-surface);padding:9px 10px;color:var(--workspace-text-soft);display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:10px;border-radius:5px;font-size:10px}.sd-insight{display:flex;gap:10px;margin:15px 0}.sd-insight-icon{color:var(--workspace-accent);background:var(--workspace-accent-soft);width:29px;height:29px;border-radius:50%;display:grid;place-items:center;flex-shrink:0}.sd-insight-icon svg{width:15px;height:15px}.sd-insight-icon.warm-bg{background:rgb(231 160 75 / 12%);color:var(--workspace-orange)}.sd-insight b{font-size:10px;font-weight:650}.sd-insight p{font-size:10px;color:var(--workspace-text-soft);line-height:1.8;margin:4px 0 0}.sd-explore{position:relative;background:linear-gradient(120deg,var(--workspace-surface-soft),var(--workspace-surface-soft));border:1px solid var(--workspace-line);border-radius:7px;padding:16px;margin-top:17px}.sd-explore>svg{position:absolute;right:15px;top:21px;color:var(--workspace-accent)}.sd-explore h3{font-size:12px;margin:0 0 8px}.sd-explore p{font-size:10px;color:var(--workspace-text-soft);max-width:190px;line-height:1.7}.sd-explore button{display:flex;align-items:center;gap:15px;border:0;background:transparent;padding:5px 0;color:var(--workspace-accent);font-size:10px;font-weight:600}.sd-sidebar-footer{display:flex;gap:7px;align-items:center;border-top:1px solid var(--line);padding:12px 15px;font-size:9px;color:var(--workspace-text-soft)}.sd-sidebar-footer>span{margin-left:auto}.sd-selection{margin-top:15px;padding:14px;background:var(--workspace-surface-raised);border:1px solid var(--workspace-line);border-radius:7px}.sd-selection .sd-section-title{align-items:center}.sd-status{display:inline-block;padding:4px 7px;border-radius:4px;color:var(--workspace-text);font-size:10px;margin:3px 0 5px}dl{display:grid;grid-template-columns:1fr 1fr;gap:11px 5px;font-size:10px;margin:14px 0 4px}dt{color:var(--workspace-text-soft)}dd{margin:0;text-align:right;color:var(--workspace-text)}.sd-source-badge{display:inline-flex;align-items:center;gap:5px;background:var(--workspace-accent-soft);border:1px solid var(--workspace-line);border-radius:20px;padding:5px 9px;font-size:9px;color:var(--workspace-accent);margin-bottom:17px}.sd-source-name{font-size:11px;font-weight:600;color:var(--workspace-text-soft);word-break:break-all}.sd-note{font-size:10px;line-height:1.9;color:var(--workspace-text-soft);margin:12px 0}.sd-evidence-item{font-size:10px;line-height:1.9;color:var(--workspace-text-soft);padding-left:10px;border-left:2px solid var(--workspace-line);margin:15px 0}.sd-section code{display:block;font-size:9px;word-break:break-all;background:var(--workspace-surface-raised);color:var(--workspace-text-soft);padding:7px}.sd-toggle{display:flex;justify-content:space-between;align-items:center;padding:16px 0;border-bottom:1px solid var(--workspace-line);font-size:11px}.sd-toggle span{display:flex;align-items:center;gap:9px}.sd-toggle svg{color:var(--workspace-accent);width:17px}.sd-toggle input{accent-color:var(--workspace-accent);width:15px;height:15px}.sd-opacity{display:block;font-size:10px;color:var(--workspace-text-soft);padding:14px 0}.sd-opacity b{float:right;font-weight:500}.sd-opacity input{display:block;width:100%;margin-top:13px;accent-color:var(--workspace-accent)}.sd-metric-option{display:flex;align-items:center;gap:9px;width:100%;border:1px solid var(--workspace-line);background:var(--workspace-surface);border-radius:6px;padding:11px;margin:9px 0;color:var(--workspace-text-soft);font-size:11px}.sd-metric-option.active{border-color:var(--workspace-line-strong);background:var(--workspace-accent-soft);color:var(--workspace-accent)}.sd-metric-option svg:last-child{margin-left:auto}.sd-settings{position:absolute;top:0;left:0;bottom:0;width:325px;max-width:100%;background:rgb(13 25 36 / 98%);backdrop-filter:blur(12px);z-index:5;border-right:1px solid var(--workspace-line);box-shadow:10px 0 35px rgb(0 0 0 / 28%);overflow:auto;padding:23px}.sd-panel-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}.sd-panel-heading small{font-size:8px;letter-spacing:2px;color:var(--workspace-text-soft)}.sd-panel-heading h2{font-size:19px;font-weight:550;margin:7px 0;color:var(--workspace-text)}.sd-icon-button{border:0;background:transparent;color:var(--workspace-text-soft);padding:3px;display:grid;place-items:center}.sd-settings fieldset{padding:0;margin:0;border:0}.sd-settings label{display:block;font-size:10px;color:var(--workspace-text-soft);margin:17px 0}.sd-settings select,.sd-settings input{display:block;width:100%;border:1px solid var(--workspace-line);background:var(--workspace-surface);padding:10px 8px;border-radius:5px;margin-top:8px;color:var(--workspace-text);font-size:11px;outline-color:var(--workspace-accent)}.sd-settings label small{font-size:8px;color:var(--workspace-text-soft);display:block;margin-top:6px}.sd-field-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}.sd-full{width:100%}.sd-loading,.sd-empty{position:absolute;inset:0;background:rgb(7 16 24 / 86%);backdrop-filter:blur(3px);z-index:3;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:13px;color:var(--workspace-accent)}.sd-loading small{color:var(--workspace-text-soft);font-size:11px}.sd-loading strong,.sd-empty strong{font-weight:500;letter-spacing:2px}.sd-empty{inset:35% 10%;background:rgb(13 25 36 / 94%);border:1px solid var(--workspace-line);border-radius:12px;box-shadow:0 15px 50px rgb(0 0 0 / 22%);padding:25px;height:210px;z-index:2}.sd-empty p{font-size:11px;color:var(--workspace-text-soft);text-align:center}.sd-alert{display:flex;align-items:center;gap:8px;background:rgb(221 117 108 / 14%);color:#f3a69d;padding:9px 22px;font-size:11px}.sd-alert button{margin-left:auto;background:none;border:0;color:inherit;font-size:20px}.sd-dirty{background:rgb(231 160 75 / 14%);color:#edb878;padding:7px 22px;font-size:10px}.sd-spin{animation:sd-rotate 1.8s linear infinite;display:inline-flex}@keyframes sd-rotate{to{transform:rotate(360deg)}}@media(min-width:1600px){.sd-content{grid-template-columns:minmax(0,1fr) 360px}.sd-kpi{min-height:115px}.sd-sidebar-scroll{padding:0 21px 18px}.sd-section{padding:23px 0 18px}.sd-rank-row{padding:15px 0}}@media(max-width:1150px){.sd-kpi{padding:13px;min-height:96px}.sd-content{grid-template-columns:minmax(0,1fr) 290px}.sd-kpi>strong{font-size:26px}.sd-score{gap:9px}.sd-ring{width:54px;height:54px}.sd-ring strong{width:44px;height:44px;line-height:44px;font-size:20px}.sd-map-footer{align-items:flex-start;flex-direction:column}.sd-kpi small{font-size:9px}}@media(max-width:850px){.sd-workspace{height:auto;min-height:100vh}.sd-rail{width:54px;padding:18px 3px}.sd-rail>button{width:46px}.sd-body{min-height:100vh}.sd-header{flex-wrap:wrap;padding:8px 10px}.sd-actions{gap:6px}.sd-content{grid-template-columns:1fr}.sd-map-panel{height:67dvh;min-height:330px}.sd-sidebar{min-height:0}.sd-sidebar-scroll{overflow:visible}.sd-legend{width:164px;left:12px}.sd-map-title{left:12px;font-size:10px}.sd-actions button{font-size:10px;padding:8px 10px}.sd-region{height:33px}.sd-settings{width:300px}.sd-kpi>strong{font-size:24px}.sd-kpi small{font-size:9px}}
+.sd-workspace{--ink:var(--workspace-text);--muted:var(--workspace-text-soft);--line:var(--workspace-line);display:flex;height:100dvh;min-height:0;background:var(--workspace-bg);color:var(--ink);color-scheme:dark;font-family:'Segoe UI','Microsoft YaHei',sans-serif;font-size:13px}.sd-workspace *{box-sizing:border-box}.sd-workspace button,.sd-workspace select,.sd-workspace input{font:inherit}.sd-workspace button{cursor:pointer}.sd-workspace button:disabled{opacity:.5;cursor:default}.sd-rail{width:58px;flex-shrink:0;background:var(--workspace-bg);color:var(--workspace-text-soft);display:flex;align-items:center;flex-direction:column;padding:12px 5px;gap:6px;overflow:auto}.sd-rail>button{border:0;background:transparent;color:inherit;width:46px;min-height:48px;flex-shrink:0;border-radius:9px;display:flex;gap:7px;flex-direction:column;align-items:center;justify-content:center;font-size:10px;letter-spacing:1px}.sd-rail>button.active,.sd-rail>button:hover{background:var(--workspace-accent-soft);color:var(--workspace-accent)}.sd-body{display:flex;flex-direction:column;min-width:0;flex:1}.sd-header{min-height:54px;flex-shrink:0;background:var(--workspace-surface);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 16px;border-bottom:1px solid var(--line)}.sd-actions{display:flex;gap:10px;align-items:center}.sd-region{display:flex;align-items:center;gap:7px;border:1px solid var(--line);padding:0 10px;border-radius:7px;height:37px;color:var(--workspace-accent)}.sd-region select{border:0;background:var(--workspace-surface);color:var(--ink);max-width:135px}.sd-primary,.sd-secondary{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:6px;padding:10px 14px;font-size:11px;white-space:nowrap}.sd-primary{background:var(--workspace-accent);color:var(--workspace-bg);border:1px solid var(--workspace-accent);box-shadow:0 3px 5px rgb(0 0 0 / 15%)}.sd-primary:hover{background:#72dbe5}.sd-secondary{background:var(--workspace-surface);color:var(--workspace-text-soft);border:1px solid var(--workspace-line)}.sd-primary span{display:flex}.sd-kpi{background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:9px;box-shadow:0 2px 3px rgb(0 0 0 / 8%);min-height:106px;padding:16px 19px;display:flex;flex-direction:column;justify-content:center;gap:7px;min-width:0}.sd-kpi>span{display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:600;color:var(--workspace-text-soft)}.sd-kpi>span svg{color:var(--workspace-accent)}.sd-kpi>strong{font-size:29px;font-weight:650;letter-spacing:-1px;line-height:1}.sd-kpi em{font-size:11px;font-weight:400;font-style:normal;margin-left:5px;color:var(--workspace-text-soft)}.sd-kpi small{color:var(--workspace-text-soft);font-size:10px}.sd-score{flex-direction:row;gap:14px;align-items:center;justify-content:flex-start;padding-left:15px}.sd-score>div:last-child{display:flex;flex-direction:column;gap:7px}.sd-score span{font-size:10px;white-space:nowrap}.sd-score b{font-size:12px;color:var(--workspace-orange)}.sd-ring{width:62px;height:62px;flex-shrink:0;border-radius:50%;padding:5px;background:conic-gradient(var(--workspace-orange) var(--progress),var(--workspace-green) 0);display:grid;place-items:center}.sd-ring strong{display:flex;align-items:baseline;justify-content:center;width:52px;height:52px;line-height:52px;background:var(--workspace-surface);border-radius:50%;font-size:23px;font-weight:600;letter-spacing:-1px}.sd-ring small{font-size:10px;margin-left:2px}.sd-content{display:grid;grid-template-columns:minmax(0,1fr) 322px;min-height:0;flex:1;border-top:1px solid var(--line)}.sd-map-panel{position:relative;min-height:0;overflow:hidden;border-right:1px solid var(--workspace-line);background:#dfe5e8}.sd-map{position:absolute;inset:0;background:radial-gradient(ellipse at 40% 40%,#eef2f3,#dfe5e8)}.sd-map-title{position:absolute;top:17px;left:18px;display:flex;align-items:center;gap:8px;padding:10px 13px;background:rgb(13 25 36 / 95%);border:1px solid var(--workspace-line);border-radius:7px;box-shadow:0 2px 12px rgb(0 0 0 / 16%);font-size:11px;color:var(--workspace-text-soft);max-width:calc(100% - 80px)}.sd-live{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--workspace-green);flex-shrink:0}.sd-map-title>span{height:13px;width:1px;background:var(--workspace-line);margin:0 3px}.sd-legend{position:absolute;left:14px;top:60px;padding:9px 10px;background:rgb(13 25 36 / 96%);box-shadow:0 4px 20px rgb(0 0 0 / 20%);border:1px solid var(--workspace-line);border-radius:8px;width:184px;max-height:calc(100% - 90px);overflow:auto}.sd-legend summary{font-size:11px;font-weight:650;cursor:pointer}.sd-legend:not([open]){width:max-content;max-width:184px}.sd-legend>div{font-size:10px;margin:6px 0;color:var(--workspace-text-soft);display:flex;align-items:center;gap:7px}.sd-legend>div span{font-size:9px;color:var(--workspace-text-soft);margin-left:auto}.sd-legend i{width:10px;height:10px;display:inline-block;border-radius:2px;flex-shrink:0}.sd-gradient{height:8px;border-radius:3px;background:linear-gradient(90deg,#e0efe4,#226f5a)}.sd-fit{position:absolute;right:17px;top:17px;width:35px;height:35px;border:1px solid var(--workspace-line);border-radius:7px;background:var(--workspace-surface);color:var(--workspace-accent);display:grid;place-items:center}.sd-map-footer{position:absolute;bottom:14px;left:18px;right:17px;display:flex;justify-content:space-between;gap:10px;align-items:center;pointer-events:none}.sd-map-footer>span{font-size:9px;color:var(--workspace-text-soft);background:rgb(13 25 36 / 91%);padding:7px 9px;border-radius:5px}.sd-segments{display:flex;background:rgb(13 25 36 / 96%);border:1px solid var(--workspace-line);border-radius:7px;padding:4px;box-shadow:0 2px 12px rgb(0 0 0 / 18%);pointer-events:auto}.sd-segments button{border:0;background:transparent;padding:8px 14px;font-size:10px;color:var(--workspace-text-soft);border-radius:4px}.sd-segments button.active{background:var(--workspace-accent-soft);color:var(--workspace-accent);font-weight:650}.sd-map-panel :deep(.ol-zoom){left:auto;right:17px;top:66px;background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:6px;padding:3px}.sd-map-panel :deep(.ol-zoom button){background:var(--workspace-surface);color:var(--workspace-accent);font-size:18px;font-weight:400;width:28px;height:28px}.sd-map-panel :deep(.ol-rotate){top:140px;right:17px}.sd-sidebar{background:var(--workspace-bg-raised);display:flex;flex-direction:column;min-height:0;min-width:0}.sd-tabs{display:flex;justify-content:space-around;border-bottom:1px solid var(--line);padding:0 14px;height:48px;flex-shrink:0}.sd-tabs button{background:none;border:0;border-bottom:2px solid transparent;font-size:10px;letter-spacing:1px;padding:0 9px;color:var(--workspace-text-soft)}.sd-tabs button.active{border-color:var(--workspace-accent);color:var(--workspace-accent);font-weight:700}.sd-sidebar-scroll{overflow:auto;flex:1;padding:0 15px 15px;scrollbar-width:thin;scrollbar-color:var(--workspace-line) transparent}.sd-section{padding:20px 0 15px;border-bottom:1px solid var(--line)}.sd-section h2,.sd-selection h2{font-size:12px;margin:0 0 8px;font-weight:650}.sd-section-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.sd-section-title>span{font-size:9px;color:var(--workspace-text-soft)}.sd-caption{font-size:10px;color:var(--workspace-text-soft);line-height:1.7;margin:0 0 12px}.sd-ranking-head{display:grid;grid-template-columns:1.25fr .7fr .8fr;font-size:9px;align-items:center;padding:7px 0;color:var(--workspace-text-soft);border-bottom:1px solid var(--line)}.sd-ranking-head span:not(:first-child){text-align:right}.sd-rank-row{display:grid;grid-template-columns:1.25fr .7fr .8fr;align-items:center;width:100%;padding:12px 0;border:0;border-bottom:1px solid var(--workspace-line);background:transparent;color:var(--workspace-text-soft);font-size:10px;text-align:left}.sd-rank-row:hover{background:var(--workspace-surface-soft)}.sd-rank-row>span:first-child{display:flex;align-items:center;gap:9px}.sd-rank-row small{color:var(--workspace-text-soft);font-size:9px;width:8px}.sd-rank-row b{justify-self:end;padding:4px 8px;border-radius:4px;color:var(--workspace-red);background:rgb(221 117 108 / 12%);font-weight:600}.sd-rank-row>span:last-child{text-align:right}.sd-text-button{border:1px solid var(--workspace-line);background:var(--workspace-surface);padding:9px 10px;color:var(--workspace-text-soft);display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:10px;border-radius:5px;font-size:10px}.sd-insight{display:flex;gap:10px;margin:15px 0}.sd-insight-icon{color:var(--workspace-accent);background:var(--workspace-accent-soft);width:29px;height:29px;border-radius:50%;display:grid;place-items:center;flex-shrink:0}.sd-insight-icon svg{width:15px;height:15px}.sd-insight-icon.warm-bg{background:rgb(231 160 75 / 12%);color:var(--workspace-orange)}.sd-insight b{font-size:10px;font-weight:650}.sd-insight p{font-size:10px;color:var(--workspace-text-soft);line-height:1.8;margin:4px 0 0}.sd-explore{position:relative;background:linear-gradient(120deg,var(--workspace-surface-soft),var(--workspace-surface-soft));border:1px solid var(--workspace-line);border-radius:7px;padding:16px;margin-top:17px}.sd-explore>svg{position:absolute;right:15px;top:21px;color:var(--workspace-accent)}.sd-explore h3{font-size:12px;margin:0 0 8px}.sd-explore p{font-size:10px;color:var(--workspace-text-soft);max-width:190px;line-height:1.7}.sd-explore button{display:flex;align-items:center;gap:15px;border:0;background:transparent;padding:5px 0;color:var(--workspace-accent);font-size:10px;font-weight:600}.sd-sidebar-footer{display:flex;gap:7px;align-items:center;border-top:1px solid var(--line);padding:12px 15px;font-size:9px;color:var(--workspace-text-soft)}.sd-sidebar-footer>span{margin-left:auto}.sd-selection{margin-top:15px;padding:14px;background:var(--workspace-surface-raised);border:1px solid var(--workspace-line);border-radius:7px}.sd-selection .sd-section-title{align-items:center}.sd-status{display:inline-block;padding:4px 7px;border-radius:4px;color:var(--workspace-text);font-size:10px;margin:3px 0 5px}dl{display:grid;grid-template-columns:1fr 1fr;gap:11px 5px;font-size:10px;margin:14px 0 4px}dt{color:var(--workspace-text-soft)}dd{margin:0;text-align:right;color:var(--workspace-text)}.sd-source-badge{display:inline-flex;align-items:center;gap:5px;background:var(--workspace-accent-soft);border:1px solid var(--workspace-line);border-radius:20px;padding:5px 9px;font-size:9px;color:var(--workspace-accent);margin-bottom:17px}.sd-source-name{font-size:11px;font-weight:600;color:var(--workspace-text-soft);word-break:break-all}.sd-note{font-size:10px;line-height:1.9;color:var(--workspace-text-soft);margin:12px 0}.sd-evidence-item{font-size:10px;line-height:1.9;color:var(--workspace-text-soft);padding-left:10px;border-left:2px solid var(--workspace-line);margin:15px 0}.sd-section code{display:block;font-size:9px;word-break:break-all;background:var(--workspace-surface-raised);color:var(--workspace-text-soft);padding:7px}.sd-toggle{display:flex;justify-content:space-between;align-items:center;padding:16px 0;border-bottom:1px solid var(--workspace-line);font-size:11px}.sd-toggle span{display:flex;align-items:center;gap:9px}.sd-toggle svg{color:var(--workspace-accent);width:17px}.sd-toggle input{accent-color:var(--workspace-accent);width:15px;height:15px}.sd-opacity{display:block;font-size:10px;color:var(--workspace-text-soft);padding:14px 0}.sd-opacity b{float:right;font-weight:500}.sd-opacity input{display:block;width:100%;margin-top:13px;accent-color:var(--workspace-accent)}.sd-metric-option{display:flex;align-items:center;gap:9px;width:100%;border:1px solid var(--workspace-line);background:var(--workspace-surface);border-radius:6px;padding:11px;margin:9px 0;color:var(--workspace-text-soft);font-size:11px}.sd-metric-option.active{border-color:var(--workspace-line-strong);background:var(--workspace-accent-soft);color:var(--workspace-accent)}.sd-metric-option svg:last-child{margin-left:auto}.sd-settings{position:absolute;top:0;left:0;bottom:0;width:325px;max-width:100%;background:rgb(13 25 36 / 98%);backdrop-filter:blur(12px);z-index:5;border-right:1px solid var(--workspace-line);box-shadow:10px 0 35px rgb(0 0 0 / 28%);overflow:auto;padding:23px}.sd-panel-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}.sd-panel-heading small{font-size:8px;letter-spacing:2px;color:var(--workspace-text-soft)}.sd-panel-heading h2{font-size:19px;font-weight:550;margin:7px 0;color:var(--workspace-text)}.sd-icon-button{border:0;background:transparent;color:var(--workspace-text-soft);padding:3px;display:grid;place-items:center}.sd-settings fieldset{padding:0;margin:0;border:0}.sd-settings label{display:block;font-size:10px;color:var(--workspace-text-soft);margin:17px 0}.sd-settings select,.sd-settings input{display:block;width:100%;border:1px solid var(--workspace-line);background:var(--workspace-surface);padding:10px 8px;border-radius:5px;margin-top:8px;color:var(--workspace-text);font-size:11px;outline-color:var(--workspace-accent)}.sd-settings label small{font-size:8px;color:var(--workspace-text-soft);display:block;margin-top:6px}.sd-field-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}.sd-full{width:100%}.sd-loading,.sd-empty{position:absolute;inset:0;background:rgb(7 16 24 / 86%);backdrop-filter:blur(3px);z-index:3;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:13px;color:var(--workspace-accent)}.sd-loading small{color:var(--workspace-text-soft);font-size:11px}.sd-loading strong,.sd-empty strong{font-weight:500;letter-spacing:2px}.sd-empty{inset:35% 10%;background:rgb(13 25 36 / 94%);border:1px solid var(--workspace-line);border-radius:12px;box-shadow:0 15px 50px rgb(0 0 0 / 22%);padding:25px;height:210px;z-index:2}.sd-empty p{font-size:11px;color:var(--workspace-text-soft);text-align:center}.sd-alert{display:flex;align-items:center;gap:8px;background:rgb(221 117 108 / 14%);color:#f3a69d;padding:9px 22px;font-size:11px}.sd-alert button{margin-left:auto;background:none;border:0;color:inherit;font-size:20px}.sd-dirty{background:rgb(231 160 75 / 14%);color:#edb878;padding:7px 22px;font-size:10px}.sd-spin{animation:sd-rotate 1.8s linear infinite;display:inline-flex}@keyframes sd-rotate{to{transform:rotate(360deg)}}@media(min-width:1600px){.sd-content{grid-template-columns:minmax(0,1fr) 360px}.sd-kpi{min-height:115px}.sd-sidebar-scroll{padding:0 21px 18px}.sd-section{padding:23px 0 18px}.sd-rank-row{padding:15px 0}}@media(max-width:1150px){.sd-kpi{padding:13px;min-height:96px}.sd-content{grid-template-columns:minmax(0,1fr) 290px}.sd-kpi>strong{font-size:26px}.sd-score{gap:9px}.sd-ring{width:54px;height:54px}.sd-ring strong{width:44px;height:44px;line-height:44px;font-size:20px}.sd-map-footer{align-items:flex-start;flex-direction:column}.sd-kpi small{font-size:9px}}@media(max-width:850px){.sd-workspace{height:auto;min-height:100vh}.sd-rail{width:54px;padding:18px 3px}.sd-rail>button{width:46px}.sd-body{min-height:100vh}.sd-header{flex-wrap:wrap;padding:8px 10px}.sd-actions{gap:6px}.sd-content{grid-template-columns:1fr}.sd-map-panel{height:67dvh;min-height:330px}.sd-sidebar{min-height:0}.sd-sidebar-scroll{overflow:visible}.sd-legend{width:164px;left:12px}.sd-map-title{left:12px;font-size:10px}.sd-actions button{font-size:10px;padding:8px 10px}.sd-region{height:33px}.sd-settings{width:300px}.sd-kpi>strong{font-size:24px}.sd-kpi small{font-size:9px}}
 
 .sd-network-screen h2{margin-bottom:12px}
 .sd-network-group+.sd-network-group{margin-top:14px;padding-top:12px;border-top:1px solid var(--workspace-line)}
@@ -1100,4 +1308,28 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
 .area-list>div{position:sticky;top:0;background:var(--workspace-surface)}
 .area-list button:hover{cursor:pointer;background:var(--workspace-accent-soft)}
 .area-list span:first-child{text-align:left}
+.sd-standalone-title{font-size:18px;margin:0;padding:12px 16px;background:var(--workspace-surface)}
+.sd-header{padding:6px 12px;min-height:49px}
+.sd-header .sd-actions{margin-left:0;gap:7px}
+.sd-header .sd-actions button{padding:6px 9px;min-height:32px;font-size:12px}
+.sd-header .sd-actions button[aria-pressed=true]{background:var(--workspace-accent-soft);color:var(--workspace-accent);border-color:var(--workspace-line-strong)}
+.sd-header .sd-region{height:32px;font-size:12px;padding:0 8px;gap:5px}
+.sd-header .sd-region select{max-width:145px}
+.sd-map-views{display:flex;gap:4px}
+.sd-map-views button{background:var(--workspace-bg);border:1px solid var(--line);color:var(--workspace-text);border-radius:5px}
+.sd-map-views button[aria-pressed=true]{background:var(--workspace-accent-soft);color:var(--workspace-accent);border-color:var(--workspace-line-strong)}
+.sd-content:not(.sd-map-only){grid-template-columns:minmax(0,1fr) min(var(--sd-sidebar-width,440px),48%)}
+.sd-sidebar{position:relative}
+.sd-sidebar-resize{position:absolute;z-index:2;inset:0 auto 0 0;width:8px;cursor:col-resize;touch-action:none}
+.sd-sidebar-resize:hover,.sd-sidebar-resize:focus-visible{background:var(--workspace-accent-soft);outline:1px solid var(--workspace-accent)}
+.sd-tabs button{font-size:13px}
+.sd-sidebar .sd-section h2,.sd-sidebar .sd-selection h2{font-size:16px}
+.sd-sidebar .sd-note,.sd-sidebar .sd-caption,.sd-sidebar .sd-text-button,.sd-sidebar .area-list>*{font-size:12px}
+.sd-sidebar .sd-overview-strip dt,.sd-sidebar .sd-rank-row{font-size:13px}
+.sd-sidebar .sd-overview-strip dd{font-size:15px}
+@media(max-width:850px){
+  .sd-content:not(.sd-map-only){grid-template-columns:minmax(0,1fr)}
+  .sd-sidebar-resize{display:none}
+}
+@media(max-width:540px){.sd-actions .sd-settings-toggle{display:inline-flex}}
 </style>

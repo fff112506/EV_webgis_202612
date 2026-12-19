@@ -1,0 +1,236 @@
+﻿.analysis-shell:has(> .access) { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+.analysis-shell:has(> .access) > .analysis-tabs { position: static; transform: none; width: 100%; overflow: auto; }
+
+.access {
+  --access-muted: #adc5cf;
+  --access-text: #e6f2f6;
+  --analysis-bar-color: #839bb8;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: #081621;
+  color: var(--access-text);
+  font: 14px/1.45 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.access :is(h2, h3, dl, dd, p) { margin: 0; }
+.access h3 { font-size: 14px; font-weight: 650; }
+.access button, .access select, .access input { font: inherit; color: inherit; }
+.access button {
+  padding: 5px 9px;
+  border: 1px solid #365969;
+  border-radius: 5px;
+  background: #142e3d;
+  color: var(--access-text);
+  cursor: pointer;
+}
+.access button:disabled { opacity: .48; cursor: not-allowed; }
+.access button:hover:not(:disabled) { border-color: #76bbba; }
+.access button[aria-pressed='true'], .access .access-primary {
+  background: #126b76;
+  border-color: #459a9d;
+}
+.access :is(button, input, select, summary, .analysis-bottom__resize):focus-visible {
+  outline: 2px solid #81d8ca;
+  outline-offset: -2px;
+}
+.access .gis-float__header h2 { margin-right: auto; }
+.access button.gis-float__toggle {
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  font-size: 22px;
+}
+.access .gis-float__toggle:hover { background: #1b3d4c; }
+.access .analysis-bottom__header button,
+.access .access-ranking-header button,
+.access .analysis-data-table th button { font-size: 12px; }
+.access .analysis-ranking .row { font-size: 12px; }
+.access .analysis-ranking .row[aria-pressed='true'] { background: #1a414a; border-color: #508485; }
+.access-workspace { --drawer-height: clamp(165px, calc(12.3vh + 88px), 228px); }
+.access-workspace .gis-float { max-height: calc(100% - 110px); }
+.access-workspace.has-drawer .gis-float { max-height: calc(100% - var(--drawer-height) - 46px); }
+
+.access-map { position: absolute; inset: 0; background: #dfe9ed; }
+.access-map .ol-zoom { inset: auto auto 26px 15px; background: #0c2232c9; }
+.access .access-map .ol-zoom button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  background: #102e3d;
+  color: #effbfc;
+  font-size: 17px;
+  line-height: 1;
+}
+.access-map .ol-attribution { z-index: 5; }
+.access-layers {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%);
+  max-width: max(285px, calc(100% - 790px));
+  width: max-content;
+  padding: 7px 10px;
+  border: 1px solid var(--gis-window-border);
+  border-radius: 7px;
+  background: var(--gis-window);
+  box-shadow: var(--gis-window-shadow);
+  font-size: 12px;
+}
+.access-layers summary { width: fit-content; color: #dceef2; font-weight: 650; cursor: pointer; }
+.access-layer-options { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 5px; }
+.access-layer-options label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
+.access-layer-options input { margin: 0; accent-color: #39978f; cursor: pointer; }
+.access-layer-options i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 1px solid #c0d4d9;
+  border-radius: 50%;
+  background: var(--layer-color);
+}
+.access-layer-options .area-symbol { border-radius: 2px; border-color: var(--layer-color); background: #87aaa360; }
+.access-layer-options button { padding: 3px 7px; white-space: nowrap; }
+
+.access-form { display: grid; gap: 8px; }
+.access-form label { display: block; color: var(--access-muted); font-size: 12px; }
+.access-form :is(select, input[type='number']) {
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+  padding: 6px 8px;
+  border: 1px solid #365968;
+  border-radius: 5px;
+  background: #152f40;
+  color: var(--access-text);
+  color-scheme: dark;
+  font-size: 13px;
+}
+.access-actions, .access-presets { display: flex; gap: 5px; flex-wrap: wrap; }
+.access-presets button, .access-actions button { flex: 1; white-space: nowrap; font-size: 12px; }
+.access-presets button { padding: 4px 5px; }
+.access-actions { margin-top: 2px; }
+.access-actions .access-primary { flex: 1.25; font-weight: 650; }
+.access :is(.access-note, small) { color: var(--access-muted); font-size: 12px; }
+.access p.access-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--gis-window-border);
+  color: #9bd6cf;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.access .access-retry, .access .access-selection { margin-top: 7px; }
+.access-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid #41656b;
+  border-top-color: #98ded4;
+  animation: access-spin 1.1s linear infinite;
+}
+@keyframes access-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .access-spinner { animation: none; } }
+
+.access-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.access-metrics div + div { padding-left: 7px; border-left: 1px solid var(--gis-window-border); }
+.access-metrics dt { color: var(--access-muted); font-size: 11px; }
+.access-metrics dd { color: var(--rate-color); font-size: clamp(16px, 1.33vw, 25px); font-weight: 650; }
+.rate-space { --rate-color: #a5bad5; }
+.rate-demand { --rate-color: #9fc4b6; }
+.rate-weighted { --rate-color: #ded0ab; }
+.access .access-scope { margin-top: 8px; color: #dbeaf1; font-size: 12px; }
+.access dl.access-result-details {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 10px;
+  padding: 8px 0;
+  margin-top: 8px;
+  border-block: 1px solid var(--gis-window-border);
+}
+.access-result-details div { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; }
+.access-result-details dt { color: var(--access-muted); font-size: 11px; }
+.access-result-details dd { white-space: nowrap; font-size: 12px; font-weight: 650; }
+.access-result-details + .access-note { margin-top: 6px; }
+.access-rates-info { color: #b6d5db; margin: 7px 0; font-size: 12px; }
+.access-rates-info summary { width: fit-content; cursor: pointer; }
+.access-rates-info dl { margin-top: 6px; }
+.access-rates-info dt { font-weight: 650; }
+.access-rates-info dd { color: var(--access-muted); }
+.access-ranking { padding-top: 7px; border-top: 1px solid var(--gis-window-border); }
+.access-ranking-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px; }
+.access-ranking-header button { padding: 4px 6px; }
+
+.access-time-toolbar, .access-player { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.access-time-readout { color: var(--access-muted); font-size: 12px; white-space: nowrap; }
+.access-time-readout strong { margin-left: 4px; color: #ded0ab; }
+.access-time:not(.is-collapsed):not(.access-time--compact) {
+  left: 50%;
+  right: auto;
+  width: min(1120px, calc(100% - 136px));
+  transform: translateX(-50%);
+  height: auto;
+  min-height: 0;
+}
+.access-time--compact { right: auto; width: min(330px, calc(100% - 115px)); height: auto; min-height: 0; }
+.access-time .analysis-line-chart svg { height: clamp(86px, 12.3vh, 140px); }
+.access-time.access-time--manual:not(.is-collapsed):not(.access-time--compact) {
+  height: var(--drawer-height);
+  min-height: 150px;
+}
+.access-time--manual .analysis-bottom__body { display: flex; flex-direction: column; }
+.access-time--manual .analysis-line-chart { flex: 1; min-height: 72px; }
+.access-time--manual .analysis-line-chart svg { height: 100%; }
+.access-time .chart-hit { cursor: pointer; }
+.access-player { gap: 12px; }
+.access-player button { min-width: 48px; padding: 3px 7px; font-size: 12px; }
+.access-player input {
+  flex: 1;
+  width: 100%;
+  min-width: 100px;
+  height: 6px;
+  margin: 9px 0;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #64b9ad var(--time-progress), #315463 var(--time-progress));
+  appearance: none;
+  cursor: pointer;
+}
+.access-player input::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #76cdbf;
+}
+.access-player input::-moz-range-thumb { width: 15px; height: 15px; border: 0; border-radius: 50%; background: #76cdbf; }
+.access-table .analysis-data-table { min-width: 710px; }
+.access-table-rate {
+  display: inline-grid;
+  width: 100%;
+  grid-template-columns: minmax(36px, 1fr) minmax(52px, auto);
+  align-items: center;
+  gap: 7px;
+}
+.access-table-rate .analysis-bar i { background: var(--rate-color); }
+
+@media (max-width: 1060px) {
+  .access-layers { max-width: max(205px, calc(100% - 590px)); }
+  .access-result-details div { flex-wrap: wrap; gap: 0 6px; }
+}
+@media (max-width: 780px) {
+  .access-layers { top: auto; bottom: 123px; max-width: calc(100% - 110px); }
+  .access-workspace.has-drawer .access-layers { bottom: calc(var(--drawer-height) + 39px); }
+  .access-table .analysis-bottom__header h2, .access-time .analysis-bottom__header h2 { font-size: 12px; }
+  .access-time-toolbar { gap: 3px 6px; }
+  .access-time-toolbar button { padding: 3px 4px; }
+}

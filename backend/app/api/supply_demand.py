@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal, get_db
 from app.schemas.supply_demand import SupplyDemandRequest
+from app.services.area_balance import area_boundaries, area_result
 from app.services.population_service import population_sources
 from app.services.supply_demand_service import RESULT_DIR, analyze, get_regions
 
@@ -335,3 +336,32 @@ def regional_result(
         raise HTTPException(
             status_code=422, detail=str(exc)
         ) from exc
+
+
+@router.get("/areas")
+def analysis_area_boundaries(area_id: int | None = None, version: str | None = None, district_id: int = 0,
+                             db: Session = Depends(get_db)):
+    try:
+        return {"data": area_boundaries(db, area_id, version, district_id)}
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except SQLAlchemyError as exc:
+        if getattr(getattr(exc, "orig", None), "pgcode", None) == "42P01":
+            raise HTTPException(503, "请先导入片区边界数据库表") from exc
+        raise
+
+
+@router.get("/tasks/{task_id}/areas")
+def analysis_area_result(task_id: str = Path(pattern=r"^[0-9a-f]{32}$"),
+                         area_id: int | None = None, version: str | None = None, district_id: int = 0,
+                         db: Session = Depends(get_db)):
+    try:
+        return {"data": area_result(db, task_id, version, area_id, district_id)}
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "未找到分析任务或片区边界") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except SQLAlchemyError as exc:
+        if getattr(getattr(exc, "orig", None), "pgcode", None) == "42P01":
+            raise HTTPException(503, "请先导入片区边界数据库表") from exc
+        raise

@@ -10,18 +10,19 @@ import { getDistance } from 'ol/sphere.js'
 import { Circle, Fill, RegularShape, Stroke, Style } from 'ol/style.js'
 import { createTiandituLayers } from './tianditu.js'
 import { createWuhanBoundaryLayer } from './wuhan-boundary.js'
-import { createBaseOverlay } from './community/base-layer.js'
 
 const byId = id => document.getElementById(id)
 const duplicateMeters = 10 // Same-site uncertainty only. Never merge or reject by distance.
+const palette = { existing: '#6592a6', saved: '#729981', draft: '#c08d76' }
+const paper = '#f8faf4'
 
 function marker(color, shape) {
   const options = {
     fill: new Fill({ color }),
-    stroke: new Stroke({ color: '#fff', width: 2 }),
+    stroke: new Stroke({ color: paper, width: 1.5 }),
   }
   return new Style({
-    image: shape === 'circle' ? new Circle({ ...options, radius: 5 })
+    image: shape === 'circle' ? new Circle({ ...options, radius: 4.5 })
       : new RegularShape({ ...options, points: 4, radius: shape === 'square' ? 8 : 11,
         angle: shape === 'square' ? Math.PI / 4 : 0 }),
   })
@@ -51,30 +52,73 @@ export function createStationMap(state) {
   const toggle = byId('station-panel-toggle')
   const source = new VectorSource()
   const draft = new VectorSource()
-  const existingStyle = marker('#1976ba', 'circle')
-  const savedStyle = marker('#00865f', 'square')
+  for (const [kind, color] of Object.entries(palette)) {
+    panel.style.setProperty('--station-' + kind, color)
+  }
+  const existingStyle = marker(palette.existing, 'circle')
+  const savedStyle = marker(palette.saved, 'square')
   const facilities = new VectorLayer({
     source, style: f => f.get('record').readonly ? existingStyle : savedStyle,
   })
   const boundary = createWuhanBoundaryLayer()
+  boundary.setStyle([
+    new Style({ stroke: new Stroke({ color: paper, width: 3 }) }),
+    new Style({ stroke: new Stroke({ color: '#647b6d', width: 1.6 }) }),
+  ])
   const view = new View({ center: fromLonLat([114.30, 30.60]), zoom: 10, maxZoom: 19 })
-  const basemaps = [
-    ...createTiandituLayers(),
-    ...['wh_district', 'cWH_road', 'WHwater'].map(name => createBaseOverlay(name, true)),
-  ]
+  const [base, labels] = createTiandituLayers()
+  const water = new VectorSource()
+  const waterLayer = new VectorLayer({
+    source: water,
+    style: new Style({
+      fill: new Fill({ color: '#c6dce9' }),
+      stroke: new Stroke({ color: '#adc9d9', width: .7 }),
+    }),
+  })
+  const districtLines = new VectorSource()
+  const roads = new VectorSource()
+  const districtsLayer = new VectorLayer({
+    source: districtLines,
+    style: new Style({
+      fill: new Fill({ color: 'rgba(11, 173, 122, 0.5)' }),
+      stroke: new Stroke({ color: '#728875', width: .9 }),
+    }),
+  })
+  const roadLayer = new VectorLayer({
+    source: roads,
+    style: new Style({ stroke: new Stroke({ color: '#8d8b7a', width: 1.3 }) }),
+  })
   const warning = byId('station-map-warning')
   warning.hidden = true
-  for (const layer of basemaps) {
-    layer.getSource().once('tileloaderror', () => {
-      if (!signal.aborted) warning.hidden = false
-    })
+  function showLayerWarning() {
+    if (!signal.aborted) warning.hidden = false
   }
+  for (const layer of [base, labels]) layer.getSource().once('tileloaderror', showLayerWarning)
+
+  const format = new GeoJSON()
+  const projection = { dataProjection: 'EPSG:4326', featureProjection: view.getProjection() }
+  const mapSignal = AbortSignal.any([signal, AbortSignal.timeout(15000)])
+  async function readMapData(path) {
+    const response = await fetch(path, { signal: mapSignal })
+    if (!response.ok) throw Error(`HTTP ${response.status}`)
+    return (await response.json()).data
+  }
+  readMapData('/api/v1/supply-demand/home-map').then(data => {
+    if (signal.aborted) return
+    water.addFeatures(format.readFeatures({
+      type: 'FeatureCollection',
+      features: data.features.filter(feature => feature.properties.kind === 'water'),
+    }, projection))
+  }).catch(showLayerWarning)
+  readMapData('/api/v1/supply-demand/home-map/roads').then(geometry => {
+    if (geometry && !signal.aborted) roads.addFeature(new Feature(format.readGeometry(geometry, projection)))
+  }).catch(showLayerWarning)
+
   const map = new Map({
     target, view,
     layers: [
-      ...basemaps,
-      boundary, facilities,
-      new VectorLayer({ source: draft, style: marker('#eb7418', 'diamond') }),
+      base, districtsLayer, roadLayer, waterLayer, labels, boundary, facilities,
+      new VectorLayer({ source: draft, style: marker(palette.draft, 'diamond') }),
     ],
   })
 
@@ -202,10 +246,17 @@ export function createStationMap(state) {
   fetch('/api/community/districts', { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
     .then(async response => {
       if (!response.ok) throw Error()
-      const features = new GeoJSON().readFeatures(await response.json()).filter(f =>
+      const features = format.readFeatures(await response.json()).filter(f =>
         ['Polygon', 'MultiPolygon'].includes(f.getGeometry()?.getType()))
       if (!features.length) throw Error()
-      if (!signal.aborted) districts = features
+      if (!signal.aborted) {
+        districts = features
+        districtLines.addFeatures(features.map(feature => {
+          const copy = feature.clone()
+          copy.getGeometry().transform(projection.dataProjection, projection.featureProjection)
+          return copy
+        }))
+      }
     })
     .catch(() => { districtError = '区界不可用，仅完成经纬度范围检查' })
     .finally(() => {
@@ -249,9 +300,8 @@ export function createStationMap(state) {
     dispose() {
       controller.abort()
       map.dispose()
-      for (const layer of basemaps) layer.getSource().dispose()
-      source.clear()
-      draft.clear()
+      for (const layer of [base, labels]) layer.getSource().dispose()
+      for (const vector of [source, draft, districtLines, roads, water]) vector.clear()
     },
   }
 }

@@ -1,0 +1,223 @@
+.demand-workbench {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.demand-workbench--standalone { padding-top: 62px; }
+
+.gis-workspace {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  --gis-window: rgba(13, 32, 46, .97);
+  --gis-window-border: #335364;
+  --gis-window-shadow: 0 4px 14px #07132146;
+}
+
+.gis-map { position: absolute; inset: 0; }
+
+.gis-float {
+  position: absolute;
+  z-index: 4;
+  top: 16px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 100px);
+  overflow: hidden;
+  background: var(--gis-window);
+  border: 1px solid var(--gis-window-border);
+  border-radius: 8px;
+  box-shadow: var(--gis-window-shadow);
+}
+
+.gis-float--left { left: 16px; width: clamp(208px, 19vw, 308px); }
+.gis-float--right { right: 16px; width: clamp(274px, 25vw, 402px); }
+.gis-float.is-collapsed { width: auto; }
+
+.gis-float__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--gis-window-border);
+}
+
+.is-collapsed .gis-float__header { border-bottom: 0; }
+.gis-float__header h2 { margin: 0; margin-right: auto; font-size: 17px; font-weight: 650; }
+.gis-float__actions { flex: none; }
+.gis-float__toggle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 0;
+  background: transparent;
+  color: #e6f2f6;
+  font: 22px/1 'Segoe UI', sans-serif;
+  cursor: pointer;
+}
+.gis-float__toggle:hover { background: #1b3d4c; border-color: #345968; }
+
+.gis-float__body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #456674 transparent;
+  padding: 10px 16px 14px;
+}
+
+.analysis-workbench-nav, .analysis-mode-nav { display: flex; align-items: center; gap: 5px; }
+.analysis-workbench-nav :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 20px;
+  border: 1px solid #3b5364;
+  border-radius: 6px;
+  background: #0c1c29;
+  color: #f1f9fc;
+  font: 600 15px/1.2 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.analysis-workbench-nav button[aria-pressed='true'] { background: #117481; border-color: #3f9da2; }
+.analysis-workbench-nav :is(button, a):hover { border-color: #67d6bb; }
+.demand-nav__shortcut span { color: #8ee3d5; }
+
+@media (max-width: 780px) {
+  .gis-float--left { left: 10px; width: min(43vw, 224px); }
+  .gis-float--right { right: 10px; width: min(49vw, 295px); }
+  .gis-float__body, .gis-float__header { padding-inline: 9px; }
+}
+
+.analysis-ranking {
+  list-style: none;
+  margin: 5px 0 0;
+  padding: 0;
+  max-height: clamp(140px, 31vh, 325px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #456674 transparent;
+}
+.has-drawer .analysis-ranking { max-height: clamp(125px, 25vh, 265px); }
+.analysis-ranking .row {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr) auto;
+  gap: 2px 7px;
+  width: 100%;
+  padding: 4px 4px 5px;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+  font-size: 12px;
+}
+.analysis-ranking .row:hover { background: #203b4a; }
+.analysis-ranking .row[aria-pressed='true'] { background: #1a414a; border-color: #508485; }
+.analysis-ranking__rank { color: #a2c0cb; }
+.analysis-ranking .analysis-bar { grid-column: 2 / -1; }
+.analysis-bar { display: block; background: #223c4d; height: 4px; border-radius: 5px; overflow: hidden; }
+.analysis-bar i { display: block; height: 100%; background: var(--analysis-bar-color, #83aaa9); border-radius: inherit; }
+
+.analysis-bottom {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  bottom: 26px;
+  left: 62px;
+  right: 82px;
+  height: var(--drawer-height);
+  min-height: 135px;
+  max-height: calc(100% - 68px);
+  border: 1px solid var(--gis-window-border);
+  border-radius: 8px;
+  background: var(--gis-window);
+  box-shadow: var(--gis-window-shadow);
+}
+.analysis-bottom.is-collapsed { right: auto; height: auto; min-height: 0; }
+.analysis-bottom__header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  justify-content: space-between;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--gis-window-border);
+}
+.is-collapsed .analysis-bottom__header { border-bottom: 0; }
+.analysis-bottom__header h2 { font-size: 15px; white-space: nowrap; }
+.analysis-bottom__header button { font-size: 12px; white-space: nowrap; }
+.analysis-bottom__actions { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.analysis-bottom__resize {
+  position: absolute;
+  z-index: 2;
+  top: -5px;
+  left: calc(50% - 21px);
+  width: 42px;
+  height: 10px;
+  border-radius: 4px;
+  background: #456977;
+  border: 2px solid #162e40;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.analysis-bottom__body {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 14px 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #456674 transparent;
+}
+.analysis-data-table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: right; }
+.analysis-data-table th, .analysis-data-table td { padding: 5px 10px; border-bottom: 1px solid #294555; }
+.analysis-data-table th:first-child { text-align: left; }
+.analysis-data-table thead { position: sticky; top: -8px; z-index: 1; background: #142d3c; color: #cde0e5; }
+.analysis-data-table th button { padding-inline: 4px; background: transparent; border-color: transparent; }
+
+.analysis-line-chart { position: relative; }
+.analysis-line-chart svg { display: block; width: 100%; height: clamp(112px, 16vh, 172px); }
+
+.analysis-line-chart text { fill: #c0d4de; font: 11px 'Segoe UI', sans-serif; }
+.chart-grid { stroke: #33505f; stroke-dasharray: 4 4; }
+.chart-axis, .chart-line { fill: none; }
+.chart-axis { stroke: #738a96; }
+.chart-line { stroke-width: 2; vector-effect: non-scaling-stroke; }
+.chart-guide { stroke: #dbe9ee; opacity: .55; }
+.chart-selected-hour { stroke: #d7c59c; }
+.chart-hit { fill: transparent; cursor: crosshair; }
+.chart-hit:focus-visible { stroke: #87aaa3; outline: none; }
+.chart-tooltip {
+  position: absolute;
+  z-index: 3;
+  top: 4px;
+  display: grid;
+  gap: 3px;
+  min-width: 135px;
+  padding: 5px 8px;
+  border: 1px solid #557986;
+  border-radius: 5px;
+  background: #0c2332;
+  transform: translateX(-50%);
+  pointer-events: none;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.chart-tooltip span { display: flex; align-items: center; gap: 5px; justify-content: space-between; }
+.chart-tooltip span b { margin-left: auto; }
+
+@media (max-width: 780px) {
+  .analysis-bottom { right: 14px; left: 54px; }
+  .analysis-bottom__header, .analysis-bottom__body { padding-inline: 8px; }
+}

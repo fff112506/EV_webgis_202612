@@ -1,0 +1,195 @@
+.analysis-facilities-shell { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+.analysis-facilities-shell > .analysis-tabs { position: static; transform: none; width: 100%; overflow: auto; }
+.supply {
+  --supply-line: #335464;
+  --supply-muted: #adc5cf;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #081621;
+  color: #e6f2f6;
+  font: 14px/1.45 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.supply :is(h2, h3, dl, dd, p) { margin: 0; }
+.supply h3 { font-size: 14px; font-weight: 650; }
+.supply :is(button, select) { font: inherit; color: inherit; }
+.supply button {
+  padding: 4px 9px;
+  border: 1px solid #3c5b69;
+  border-radius: 5px;
+  background: #142e3d;
+  cursor: pointer;
+}
+.supply button:hover { border-color: #76bbba; }
+.supply button:focus-visible, .supply summary:focus-visible, .analysis-bottom__resize:focus-visible {
+  outline: 2px solid #81d8ca;
+  outline-offset: -2px;
+}
+.supply button[aria-pressed='true'] { background: #126b76; border-color: #459a9d; }
+.supply .analysis-module-heading { justify-content: space-between; min-height: 54px; }
+.supply .analysis-module-heading .analysis-workbench-nav button { min-height: 36px; padding-inline: 20px; }
+.supply .gis-float__header h2 { margin-right: auto; }
+.supply .gis-float__toggle { padding: 0; background: transparent; border-color: transparent; font-size: 22px; }
+.supply :is(.analysis-note, small) { color: var(--supply-muted); font-size: 12px; }
+.supply .analysis-empty { padding: 10px 0; color: var(--supply-muted); }
+.supply-map { position: absolute; inset: 0; background: #dfe9ed; }
+.supply-map-tools, .supply-map-info, .supply-map-legend {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 1px solid var(--gis-window-border);
+  border-radius: 6px;
+  background: var(--gis-window);
+  box-shadow: var(--gis-window-shadow);
+}
+.supply-map-tools {
+  z-index: 3;
+  top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 7px 10px;
+  max-width: calc(100% - 620px);
+  padding: 5px 7px;
+}
+.supply-map-scope { color: #d8e9ee; padding: 2px 4px; }
+.supply-map-tools button { white-space: nowrap; }
+.supply-map-info {
+  top: 74px;
+  z-index: 5;
+  min-width: 204px;
+  max-width: min(380px, 60vw);
+  padding: 8px 11px;
+}
+.supply-map-info span { display: block; overflow-wrap: anywhere; color: var(--supply-muted); }
+.supply-map-info button { float: right; margin-left: 8px; }
+.supply-map-legend {
+  z-index: 3;
+  bottom: 25px;
+  max-width: calc(100% - 120px);
+  padding: 6px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+}
+.has-drawer .supply-map-legend { bottom: calc(var(--drawer-height) + 35px); }
+.supply-map-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.supply-map-legend i { display: inline-block; border: 1px solid #dceeed; border-radius: 50%; flex: none; }
+.unmeasured-dot { width: 11px; height: 11px; background: #6b8494; }
+.supply .supply-fit, .supply-map .ol-zoom button {
+  width: 30px;
+  height: 30px;
+  color: #effbfc;
+  background: #102e3d;
+  font-size: 17px;
+  line-height: 1;
+}
+.supply .supply-fit {
+  position: absolute;
+  z-index: 3;
+  bottom: 24px;
+  left: 16px;
+  padding: 0;
+}
+.supply-map .ol-zoom { inset: auto auto 60px 15px; background: #0c2232c9; }
+.supply-map .ol-zoom button { padding: 0; }
+.supply-map .ol-attribution { z-index: 5; }
+.supply-workspace .gis-float { max-height: calc(100% - 100px); }
+.supply-workspace.has-drawer .gis-float { max-height: calc(100% - var(--drawer-height) - 34px); }
+
+.supply-filters label {
+  display: block;
+  color: var(--supply-muted);
+  font-size: 12px;
+}
+.supply-filters label + label, .supply-filters p { margin-top: 9px; }
+.supply-filters select {
+  display: block;
+  width: 100%;
+  padding: 7px 9px;
+  margin-top: 3px;
+  border: 1px solid #365968;
+  border-radius: 5px;
+  background: #152f40;
+  color-scheme: dark;
+}
+.supply-figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.supply-figures div + div { border-left: 1px solid var(--supply-line); padding-left: 8px; }
+.supply-figures dt { font-size: 11px; color: var(--supply-muted); }
+.supply-figures dd { font-size: clamp(16px, 1.25vw, 23px); font-weight: 650; overflow-wrap: anywhere; }
+.supply-figures div:first-child dd { color: #83d9cb; }
+.supply-figures small { font-weight: 400; white-space: nowrap; }
+.supply-figures small, .analysis-ranking small { margin-inline-start: 3px; }
+.supply-overview .analysis-note { margin-top: 7px; }
+.supply-quality { margin-top: 8px; }
+.supply-quality summary { color: #a7d9d4; cursor: pointer; font-size: 12px; }
+.supply-quality dl, .sample-selection dl { margin-top: 6px; font-size: 12px; }
+.supply-quality dl div, .sample-selection dl div { display: flex; justify-content: space-between; gap: 10px; }
+.supply-quality dt, .sample-selection dt { color: var(--supply-muted); }
+.sample-selection, .supply-ranking { border-top: 1px solid var(--supply-line); padding-top: 8px; margin-top: 10px; }
+.statistics-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 7px 12px;
+  font-size: 12px;
+}
+.statistics-heading button, .supply .table-entry { font-size: 12px; }
+.supply .table-entry { margin-top: 7px; width: 100%; }
+.table-count { display: inline-grid; grid-template-columns: auto minmax(45px, 95px); gap: 8px; align-items: center; }
+.density-value { padding: 3px 7px; border-radius: 4px; background: rgb(135 170 163 / var(--density-strength)); }
+.analysis-bottom__body > .analysis-note { margin-top: 6px; }
+
+.supply-operations-stats > .analysis-note { margin-top: 5px; }
+.operations-hourly { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
+.operations-hourly h3 { margin-bottom: 3px; }
+.chart-legend, .matrix-legend { display: flex; flex-wrap: wrap; gap: 2px 9px; color: var(--supply-muted); font-size: 11px; }
+.chart-legend span, .matrix-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.chart-legend i, .chart-tooltip i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.operations-hourly .analysis-line-chart svg { height: clamp(95px, 13vh, 154px); }
+.operations-duration { max-width: 900px; margin-inline: auto; }
+.duration-row {
+  display: grid;
+  grid-template-columns: minmax(76px, 115px) minmax(25px, 1fr) minmax(64px, auto) 54px;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+.duration-row :nth-last-child(-n+2) { text-align: right; }
+.duration-row .analysis-bar { height: 7px; }
+.duration-row:last-child .analysis-bar i { background: #839bb8; }
+
+.matrix-scroll { overflow: auto; scrollbar-width: thin; }
+.is-regional-matrix, .is-regional-matrix .analysis-matrix { display: flex; flex-direction: column; min-height: 0; }
+.is-regional-matrix { height: 100%; }
+.is-regional-matrix .matrix-scroll thead { position: sticky; top: 0; background: #0e2433; }
+.analysis-matrix table { width: 100%; border-spacing: 2px; font: 11px/1.25 'Segoe UI', 'Microsoft YaHei', sans-serif; }
+.analysis-matrix th { color: #c2d6de; white-space: nowrap; text-align: center; font-weight: 500; }
+.analysis-matrix th[scope='row'] { text-align: left; position: sticky; left: 0; background: #0e2433; }
+.analysis-matrix td { min-width: 13px; height: 14px; border-radius: 2px; }
+.matrix-legend { padding-bottom: 3px; }
+.matrix-legend i { display: inline-block; border-radius: 2px; width: 11px; height: 9px; }
+.matrix-legend .matrix-ramp { width: 95px; }
+.matrix-zero { background: #273e54; }
+.matrix-cell--missing { background: #636d76; }
+.matrix-cell--uncovered { background: repeating-linear-gradient(135deg, #243545 0 3px, #455664 3px 5px); }
+.supply-operations-stats > .statistics-heading { flex: none; margin-bottom: 4px; }
+@media (max-width: 1000px) {
+  .supply-map-tools { max-width: 38%; }
+  .operations-hourly { grid-template-columns: 1fr; }
+}
+@media (max-width: 780px) {
+  .supply-map-tools { top: auto; bottom: 80px; max-width: calc(100% - 100px); }
+  .has-drawer .supply-map-tools { bottom: calc(var(--drawer-height) + 65px); }
+
+}

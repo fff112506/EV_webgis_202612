@@ -1,14 +1,22 @@
 export const scenes = { office: '办公', commercial: '商业', transport: '交通', public: '公共服务' }
-export const colors = [
-  '#17b6b5',
-  '#ff9056',
-  '#5487f3',
-  '#c475e8',
-  '#eca923',
-  '#48b86f',
-  '#f56489',
-  '#5964cb',
+export const sceneColors = {
+  office: '#8bc7a2',
+  commercial: '#f7b683',
+  transport: '#79acd6',
+  public: '#b793be',
+}
+const poiColors = [
+  '#79acd6', '#f7b683', '#a187ba', '#8bc7a2', '#ee8f96',
+  '#e8d779', '#72c6d2', '#e68bb9', '#abd183', '#f3a286',
+  '#9290c2', '#a0c3e0', '#e6a4c0', '#f8cd91', '#a9d3ae',
+  '#b793be', '#f399a4', '#94d2da', '#eedf9a', '#c4d99a',
+  '#f4af98', '#acadd1', '#edb1d1', '#f7d2aa', '#83b8b1',
 ]
+export function poiColor(index) {
+  if (index < 0) return '#a1afbc'
+  return poiColors[index] ?? `hsl(${Math.round((index * 137.51) % 360)} 46% 70%)`
+}
+
 export const areaKey = (id) => String(id ?? 'unknown')
 export const category = (p) => p.keyword || p.poi_type || '未分类'
 export const sum = (rows) => rows.reduce((n, r) => n + r.value, 0)

@@ -43,13 +43,22 @@ def run(browser):
         if not path.startswith("/api/"):
             file = DIST / (path.lstrip("/") or "index.html")
             return r.fulfill(path=file) if file.is_file() else r.abort()
-        if "/spatial/tiles/" in path:
-            layers.add(path.split("/")[-1])
-            return r.abort()
         if path == "/api/community/districts":
+            layers.add("districts")
             return r.fulfill(json={"type": "FeatureCollection", "features": [
                 dict(type="Feature", geometry=dict(type="Polygon", coordinates=[RING]),
                      properties=dict(name="武昌区"))]})
+        if path == "/api/v1/supply-demand/home-map":
+            layers.add("water")
+            return r.fulfill(json={"data": {"type": "FeatureCollection", "features": [
+                dict(type="Feature", geometry=dict(type="Polygon", coordinates=[RING]),
+                     properties=dict(kind="city_boundary")),
+                dict(type="Feature", geometry=dict(type="Polygon", coordinates=[RING]),
+                     properties=dict(kind="water")),
+            ]}})
+        if path == "/api/v1/supply-demand/home-map/roads":
+            layers.add("roads")
+            return r.fulfill(json={"data": {"type": "LineString", "coordinates": RING}})
         if path.endswith("/home-map/boundary"):
             return r.fulfill(json=dict(type="Feature", properties={},
                                        geometry=dict(type="LineString", coordinates=RING)))
@@ -109,20 +118,22 @@ def run(browser):
           return count
         }""", color)
 
-    orange = [235, 116, 24]
+    clay = [192, 141, 118]
     click_map(45)
-    assert marker_pixels([25, 118, 186]) > 0
-    assert marker_pixels(orange) == 0
+    assert marker_pixels([101, 146, 166]) > 0
+    assert marker_pixels(clay) == 0
+    expect(el("station-map")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     expect(lng).to_have_value("")
     el("station-pick").click()
     click_map()
     expect(el("station-map-info")).to_contain_text("已有站")
     expect(lng).to_have_value("")
-    assert layers == {"wh_district", "cWH_road", "WHwater"}, layers
+    assert layers == {"districts", "roads", "water"}, layers
+    assert marker_pixels([198, 220, 233]) > 0
     fills = []
     for dx in [45, 75]:
         click_map(dx)
-        fills.append(marker_pixels(orange))
+        fills.append(marker_pixels(clay))
         assert abs(float(lng.input_value()) - (114.3 + dx * 360 / 2**18)) < 0.002
         assert abs(float(lat.input_value()) - 30.60) < 0.002
     assert fills[0] > 0 and fills[1] == fills[0], fills
@@ -154,7 +165,7 @@ def run(browser):
     assert saved[0]["longitude"] == 114.42 and saved[0]["latitude"] == 30.6
     click_map()
     expect(el("station-map-info")).to_contain_text("测试站")
-    assert marker_pixels([0, 134, 95]) > 0 and marker_pixels(orange) == 0
+    assert marker_pixels([114, 153, 129]) > 0 and marker_pixels(clay) == 0
     el("station-panel-toggle").click()
     el("station-filter").fill("WH001")
     expect(el("data-input-count")).to_have_text("1")
