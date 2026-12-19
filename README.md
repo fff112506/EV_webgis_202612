@@ -252,49 +252,35 @@ npm.cmd --prefix frontend ci
 
 ## 6. 项目启动
 
-项目采用前后端分离方式运行，建议分别在不同终端启动。
+项目推荐采用单端口模式运行：先构建前端生产文件到 `frontend/dist/`，再由 `start.ps1` 启动 FastAPI 后端并托管前端页面。
 
-### 6.1 启动前端开发环境
+注意：`start.ps1` 只启动后端服务，前端页面来自 `frontend/dist/` 构建产物，不是同时启动 Vite 5173 和 Uvicorn 8000 的脚本。
 
-在项目根目录执行：
+### 6.1 环境准备
 
-```powershell
-npm.cmd --prefix frontend run dev
-```
-
-启动后，根据 Vite 控制台显示的地址访问前端页面，默认开发地址通常为：
-
-```text
-http://localhost:5173
-```
-
-### 6.2 启动后端服务
-
-打开新的 PowerShell 终端，进入项目根目录：
+在项目根目录执行。首次运行或缺少虚拟环境时，先执行初始化脚本：
 
 ```powershell
-cd backend
+powershell.exe -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-启动 FastAPI：
+确认后端环境变量文件存在：
 
 ```powershell
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+if (-not (Test-Path .\backend\.env)) {
+    Copy-Item .\backend\.env.example .\backend\.env
+}
 ```
 
-后端服务地址：
+然后根据实际环境编辑 `backend/.env`，配置数据库、服务地址等必要参数。
 
-```text
-http://127.0.0.1:8000
-```
+`start.ps1` 启动前会检查以下三项，缺少任意一项都会报错：
 
-如果后端已启用 Swagger 文档，可通过以下地址查看接口：
+- `.venv\Scripts\python.exe`
+- `backend\.env`
+- `frontend\dist\index.html`
 
-```text
-http://127.0.0.1:8000/docs
-```
-
-### 6.3 前端生产构建
+### 6.2 前端生产构建
 
 在项目根目录执行：
 
@@ -302,15 +288,53 @@ http://127.0.0.1:8000/docs
 npm.cmd --prefix frontend run build
 ```
 
-构建完成后，生成的前端生产文件位于：
+构建完成后，确认生成文件存在：
 
-```text
-frontend/dist/
+```powershell
+Test-Path .\frontend\dist\index.html
 ```
 
-**注意：**
+应返回 `True`。
 
-前端构建与后端启动是两个独立操作，不能将多条命令直接拼接在同一条 npm 命令中执行。
+修改前端代码后，需要重新执行本步骤，再刷新页面或重启服务。
+
+### 6.3 启动服务与访问
+
+在项目根目录执行：
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\start.ps1
+```
+
+该脚本会检查 `.venv`、`backend/.env`、`frontend/dist/index.html`，进入 `backend` 目录，设置 Rasterio/GDAL 相关数据路径，并启动 FastAPI 后端服务：
+
+```powershell
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+启动成功后，访问前端页面：
+
+```text
+http://127.0.0.1:8000
+```
+
+后端 Swagger 接口文档：
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+停止服务：在运行 `start.ps1` 的终端按 `Ctrl+C`。
+
+更新前端后重新执行：
+
+```powershell
+npm.cmd --prefix frontend run build
+```
+
+然后刷新 `http://127.0.0.1:8000`；如果页面未更新，重启 `start.ps1`。
+
+日常运行和演示请使用以上单端口模式，不要访问 `http://localhost:5173`。只有在需要前端热更新调试时，才单独执行 `npm.cmd --prefix frontend run dev`，并额外配置 Vite `/api` 代理或后端 CORS。
 
 ## 7. 数据与协作交接
 
