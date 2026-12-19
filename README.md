@@ -1,57 +1,109 @@
-# EV_webgis_202612
-武汉市电动汽车充电设施 WebGIS 小组项目。
+# 武汉市充电设施 WebGIS 决策平台
 
-## 在 Windows 上运行
+## 1. 项目简介
 
-先安装 Git、Python 3.12 和 Node.js 22.12 或更新版本，确保 `git`、`python` 和 `npm.cmd` 能在 PowerShell 中运行。
+本项目面向武汉市新能源汽车充电设施规划与空间决策，集成数据管理、供需时空分析、供需平衡诊断及设施选址模拟功能。
 
-首次运行时，在 PowerShell 中输入以下命令。已有本地仓库的队友可以进入项目目录，更新当前开发分支后，从安装命令开始运行。
+## 2. 功能模块
 
-```powershell
-git clone https://github.com/shagang/EV_webgis.git
-cd EV_webgis
-powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
-notepad .\backend\.env
+| 模块 | 主要功能 |
+| --- | --- |
+| 数据与方案管理 | 设施查看、地图选点、属性编辑、批量导入、历史方案管理 |
+| 充电供需时空分析 | 需求POI与动态潜在需求、设施分布与样本运营统计、直线及路网可达性分析 |
+| 充电供需平衡诊断 | 城市—行政区—街道多尺度分析；小区需求、居住地及工作地供给、公共充电需求、综合诊断与24小时分析 |
+| 充电设施选址与模拟 | 智能选址、多方案比较、设施建设模拟；具体功能以当前代码为准 |
+
+城市与小区分析采用独立模型，计算口径不同。潜在需求指标不等同于实际订单量，公共充电需求分配也不代表公共设施实际供给满足率。
+
+## 3. 技术栈与目录
+
+- 前端：Vue 3、Vite、OpenLayers、Three.js
+- 后端：Python、FastAPI、SQLAlchemy、Uvicorn
+- 数据库及地图服务：PostgreSQL、PostGIS、GeoServer
+
+```text
+EV_webgis/
+├── backend/
+│   ├── app/                 # 后端业务接口与服务
+│   ├── legacy/              # 兼容接口及既有算法
+│   ├── tests/               # 测试
+│   ├── data/                # 本地分析结果（按需提供）
+│   ├── .dynamic-demand/     # 动态需求模型及缓存（按需提供）
+│   ├── .env                 # 本地配置，自行创建
+│   └── requirements.txt
+├── frontend/                # 前端源码与构建配置
+├── docs/                    # 项目文档
+├── scripts/                 # 辅助脚本
+└── README.md
 ```
 
-`setup.ps1` 会安装前后端依赖、构建前端，并用 `backend/.env.example` 创建缺失的 `backend/.env`。向组内负责数据和服务的同学获取连接配置，在 `backend/.env` 中填写可达的 PostgreSQL/PostGIS 数据库地址、库名、账号和密码，以及 GeoServer 的 `COMMUNITY_GEOSERVER_WMS_URL`。供需分析等功能依赖已有空间业务数据。数据库、服务和本机配置需要单独准备。
+## 4. 环境安装（Windows PowerShell）
 
-保存配置后，在项目根目录运行以下命令。之后日常启动也使用这条命令。
+原开发环境为 Python 3.13、Node.js 24、PostgreSQL 18 / PostGIS 3.6。建议使用相近版本。以下命令从解压后的项目根目录开始执行。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+npm.cmd --prefix frontend ci
 ```
 
-保持终端开启，在浏览器访问 [平台首页](http://127.0.0.1:8000/) 或 [供需分析](http://127.0.0.1:8000/analysis/?view=supply-demand)。如需停止服务，在启动终端按 `Ctrl+C`。
+使用 npm.cmd 和虚拟环境中的 python.exe 可以避免 PowerShell 脚本执行策略造成的启动问题。
 
+## 5. 数据库与地图服务配置
 
-## GIS 服务与方案分析
+在 backend 下创建 .env 文件。以下为配置示例，实际地址、账号、密码及数据库名称向项目数据库负责人确认，不要直接使用占位值。
 
-社区底图沿用 OpenLayers 和 GeoServer WMS。方案分析接口 `POST /api/v1/siting/schemes/{scheme_id}/analyze` 继续返回 `map_result.service_areas`，每个站点对应一个 WGS84 GeoJSON 要素。
+```dotenv
+POSTGRES_HOST=数据库服务器地址
+POSTGRES_PORT=5432
+POSTGRES_DB=WH_before_restructure
+POSTGRES_USER=数据库用户名
+POSTGRES_PASSWORD=数据库密码
+```
 
-- `buffer` 使用 PostGIS geography 直接缓冲，支持 meter 和 kilometer。无需创建中间数据表。
-- `network_distance` 使用米或千米，`network_time` 使用分钟，请显式传入阈值和 minute。旧客户端时间模式下的默认 meter 仍按分钟处理。
-- 路网来自 PostGIS 的 `public."cWH_road"`。按方向和静态限速计算可到达站点的路段，使用 EPSG:4547 下的吸附、接驳、路廊宽度及缓存配置（`COVERAGE_*`）。结果是道路走廊缓冲面，与历史服务区边界可能不同。吸附或接驳失败返回 422，路网缺失或方向、限速无效返回 503，不使用直线缓冲替代。
-- 已保存的历史分析仍按原样读取。需要新边界时，在获准写入的环境中重新生成分析。原有方案保存流程会更新指标与分析记录。选址求解距离矩阵及城市供需计算未随服务区适配改变。
+数据库名称对应的环境变量请以 backend/app/core/config.py 或项目已有 .env.example 为准（若配置字段为 postgres_database，应使用 POSTGRES_DATABASE 替代 POSTGRES_DB）。GeoServer 地址及其他地图服务参数也以实际配置类为准。远程数据库和地图服务需要先确保网络连通；使用团队私有网络时须获得访问授权。
 
-## 门户选址的 POI 数据（阶段 1.2）
+项目依赖已有空间数据、充电订单、设施及小区分析表，空数据库无法直接运行全部业务功能。不要未经确认执行建表、恢复或覆盖团队数据库的操作。
 
-启动不加载业务数据。首次访问候选预览、优化或门户热力接口时，使用已有 PostgreSQL 会话在同一只读事务内读取以下对象。账号需要两个表的 SELECT 权限，不需要导出 CSV。
+## 6. 启动项目
 
-|来源|用途|
-|---|---|
-|public.charging_demand 的 id、poi_name、district、poi_type、keyword|保留标识和行政区，按中文多级分类判定需求和候选资格|
-|lng_wgs84、lat_wgs84|经 longitude、latitude 映射到算法的 lng、lat，WGS84 度|
-|public.charging_station 的 wgs84_lng、wgs84_lat|沿用每日订单地图的坐标字段，筛查所有有坐标站点，不要求有订单|
+### 完整运行
 
-按武汉外围包络（东经 113–116°、北纬 29–32°）排除异常点。需求按坐标及规范化名称去重，候选按坐标去重。停车、出入口和充电设施不贡献普通需求。关键词只辅助识别需求，不单独赋予候选资格。公共停车场优先，混合模式增加商业、办公、园区、场馆和医院等参考点。旧请求的 all 按 mixed 处理。所有点均需另核权属、停车和电网条件。
+```powershell
+npm.cmd --prefix frontend run build
+cd backend
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
 
-可在 backend/.env 中按需覆盖以下值，重启后生效。
+浏览器打开 http://127.0.0.1:8000/ ，接口文档为 http://127.0.0.1:8000/docs 。使用 Ctrl+C 停止后端。
 
-- LEGACY_POI_CACHE_SECONDS 默认 300，按进程缓存清洗结果和空间索引。0 表示每次重新加载。过期后读取失败返回 503，后续请求可重试。现状站无有效坐标时同样停止推荐。
-- LEGACY_STATION_TOLERANCE_M 默认 10 米，用于容忍同址标注偏差，属待核初值，可设为 0 仅排除同坐标。对 POI、网格、手动及上传点都生效。现有站表和 POI 识别出的充电站都参与筛查。
-- LEGACY_PARKING_PRIORITY_M 默认 100 米，沿用旧版混合模式的停车场优先距离，仅过滤邻近停车场的补充参考点。
+### 前端开发
 
-权重集中在 backend/legacy/demand.py 的 WEIGHTS。邻域沿用 0.005 度及对数平滑。新报告标记 coverage_basis=charging_demand_v1。coverage_poi 为各类需求点计数，coverage_poi_total 为总点数，coverage_poi_weight 为启发式权重之和。按站独立统计，多个服务圈可能重叠。不可将其相加解释为城市总需求、订单或电量。历史报告不回填，新旧口径不可直接比较。新版方案评价仍沿用原有需求表优先级和权重规则。
+保持后端运行，在另一个终端的项目根目录执行：
 
-本地核验时先确认站点 WGS84 字段和有效率、候选数量及排除样本。分别预览 parking、mixed，选同一区域执行优化，对照站点、服务半径及分类构成。只读检查请勿调用保存、同步、方案比较等可能触发写库的接口。
+```powershell
+npm.cmd --prefix frontend run dev
+```
+
+按 Vite 输出的地址访问（通常为 http://localhost:5173/）。接口代理配置以项目实际 Vite 配置为准。修改后端代码后需重启后端；修改生产版前端后需重新构建并刷新网页。
+
+## 7. 数据与协作交接
+
+- backend/data/ 中必要的城市供需分析结果及 latest-city.txt 等索引应配套保留。
+- backend/.dynamic-demand/ 中必要的模型快照应保留；原始数据缓存须检查敏感信息后再共享。
+- 不共享真实 .env、.venv、node_modules、.git 或含敏感信息的日志和数据。
+- 本地结果缺失时，部分功能可能需要重新计算；动态需求模型的重建方法以项目 scripts、docs 中的说明为准。
+- 若使用 Git 协作，请先确认当前分支和版本，不要直接覆盖同伴尚未合并的修改。
+
+## 8. 当前状态与测试
+
+交接基线：main @ 29a1e68（2026-12-18）。前端构建成功，第三模块页面功能已完成交互验收。此前本地 unittest 检查59项通过、6项空间数据库测试跳过、3个测试模块因缺少 pytest 未执行。真实路网可达性完整验证及第四模块另行修改的合并状态仍待确认。
+
+如需执行完整回归测试，可另行安装 pytest 后，在 backend 目录运行：
+
+```powershell
+..\.venv\Scripts\python.exe -m pip install pytest
+..\.venv\Scripts\python.exe -m pytest tests -q
+```
+
+后续工作以首页、统一导航、地图制图、业务页面、统计图表、交互与性能优化为主。

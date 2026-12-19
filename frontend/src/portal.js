@@ -2535,7 +2535,13 @@ document.getElementById('calcBtn').addEventListener('click', async () => {
     };
 
     const btn = document.getElementById('calcBtn');
-    btn.innerText = "🌐 云端解算中..."; btn.disabled = true;
+    const started = performance.now();
+    const updateElapsed = () => {
+        btn.innerText = `正在推演 · ${Math.floor((performance.now() - started) / 1000)} 秒`;
+    };
+    btn.disabled = true;
+    updateElapsed();
+    const elapsedTimer = setInterval(updateElapsed, 1000);
     const guideForm = getSchemeGuideForm();
     let responseReceived = false;
 
@@ -2570,6 +2576,7 @@ document.getElementById('calcBtn').addEventListener('click', async () => {
         console.error('选址推演失败', err);
         alert(responseReceived ? `计算结果处理失败：${err.message}` : "服务器通信失败，请检查 Python 后端是否启动！");
     } finally {
+        clearInterval(elapsedTimer);
         btn.innerText = "开始推演"; btn.disabled = false;
     }
 });

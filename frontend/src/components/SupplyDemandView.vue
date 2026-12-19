@@ -17,8 +17,8 @@ import { groupAreas } from '../areaDemand.js'
 defineProps({ embedded: Boolean })
 
 const analysisDefaults = {
-  district_id: null,
-  grid_size: 500,
+  district_id: 0,
+  grid_size: 1000,
   drive_time_minutes: 5,
   capacity_scenario: 'reduced',
   activity_scenario: 'weekly_average',
@@ -27,6 +27,11 @@ const analysisDefaults = {
 
 const cityWaterLoaded=ref(false), showResidential=ref(false)
 const container=ref(null), regions=ref([]), sources=ref([]), busy=ref(false), error=ref('')
+const loadingSaved = ref(true)
+const regionsError = ref('')
+const listPageSize = 60
+const areaLimit = ref(listPageSize)
+const screeningLimits = ref({})
 const analysisStage = ref('starting')
 const analysisStageLabel = computed(() => ({
   starting: '正在提交分析',
@@ -151,7 +156,7 @@ function fitRegion(source, id) {
   }
 }
 
-function changeDistrict() {
+function changeDistrict(openOverview = true) {
   streetId.value = null
   streetSource.clear()
   selectionSource.clear()
@@ -171,7 +176,7 @@ function changeDistrict() {
     fitRegion(districtSource, districtId.value)
   }
 
-  openSidebar('overview')
+  if (openOverview) openSidebar('overview')
 }
 
 function changeStreet() {
@@ -194,7 +199,6 @@ async function loadRegional(data) {
   const version = ++regionalVersion
 
   regionalData.value = null
-  districtId.value = null
   streetId.value = null
   districtSource.clear()
   streetSource.clear()
@@ -219,6 +223,7 @@ async function loadRegional(data) {
       response.data.districts,
       {featureProjection: 'EPSG:4326'}
     ))
+    if (districtId.value != null) changeDistrict(false)
   } catch (e) {
     if (version === regionalVersion) {
       regionalError.value = '行政区及街道统计加载失败'
@@ -231,7 +236,14 @@ async function loadRegional(data) {
 }
 
 let map,contextVersion=0
-const number=(n,d=0)=>n==null?'—':Number(n).toLocaleString('zh-CN',{maximumFractionDigits:d})
+const numberFormats = new globalThis.Map()
+function number(value, digits = 0) {
+  if (value == null) return '—'
+  if (!numberFormats.has(digits)) {
+    numberFormats.set(digits, new Intl.NumberFormat('zh-CN', {maximumFractionDigits: digits}))
+  }
+  return numberFormats.get(digits).format(Number(value))
+}
 const compact=n=>n==null?'—':n>=10000?`${(n/10000).toFixed(1)}万`:number(n)
 const cells=computed(()=>result.value?.geojson.features||[])
 const roadHatchTile = document.createElement('canvas')
@@ -381,7 +393,7 @@ const stationLoads = computed(() => {
   }
 })
 const stats=computed(()=>result.value?.statistics||{})
-const regionName=computed(()=>result.value?.district.name||regions.value.find(r=>r.id===form.value.district_id)?.name||'武汉市')
+const regionName = computed(() => regionalStats.value?.name || result.value?.district.name || '武汉市')
 const totalArea=computed(()=>Object.values(stats.value.area_m2||{}).reduce((a,b)=>a+b,0))
 const priorityCount=computed(()=>stats.value.priority_grid_count??((stats.value.counts?.insufficient||0)+(stats.value.counts?.no_supply||0)))
 const priorityPercent=computed(()=>totalArea.value?100*(stats.value.priority_area_m2??((stats.value.area_m2?.insufficient||0)+(stats.value.area_m2?.no_supply||0)))/totalArea.value:null)
@@ -505,7 +517,50 @@ async function loadContext(id, boundaryOnly = false) {
     if (version === contextVersion) error.value = '道路与边界加载失败，可继续查看供需分析。'
   }
 }
-function display(data){result.value=data;loadRegional(data);metric.value='status';showStations.value=false;stationLayer.setVisible(false);selected.value=null;selectedStation.value=null;selectedCommunity.value=null;residentialSource.clear();if(data.residential_geojson)residentialSource.addFeatures(format.readFeatures(data.residential_geojson,{featureProjection:'EPSG:4326'}));selectionSource.clear();loadSettings(data);source.clear();source.addFeatures(format.readFeatures(data.geojson,{featureProjection:'EPSG:4326'}));waterSource.clear();if(data.water_geojson)waterSource.addFeatures(format.readFeatures(data.water_geojson,{featureProjection:'EPSG:4326'}));stationSource.clear();if(data.stations)stationSource.addFeatures(format.readFeatures(data.stations,{featureProjection:'EPSG:4326'}));nextTick(()=>{if(!disposed&&source.getFeatures().length){map.updateSize();map.getView().fit(source.getExtent(),{padding:[24,34,30,34],maxZoom:14})}});layer.changed();stationLayer.changed();showContext.value=data.district.id!==0;contextLayer.setVisible(showContext.value);loadContext(data.district.id,!showContext.value);const url=new URL(location.href);url.searchParams.delete('job');url.searchParams.set('task',data.task_id);history.replaceState(null,'',url)}
+function display(data, scope = data.district.id) {
+  if (disposed) return
+  result.value = data
+  loadSettings(data)
+  if (scope !== data.district.id) {
+    form.value.district_id = scope
+    changeRegion()
+  }
+  districtId.value = data.district.id === 0 && scope !== 0 ? scope : null
+  loadRegional(data)
+  metric.value = 'status'
+  areaLimit.value = listPageSize
+  screeningLimits.value = {}
+  showStations.value = false
+  stationLayer.setVisible(false)
+  selected.value = null
+  selectedStation.value = null
+  selectedCommunity.value = null
+  selectionSource.clear()
+
+  const projection = {featureProjection: 'EPSG:4326'}
+  for (const [vectorSource, geojson] of [
+    [source, data.geojson], [waterSource, data.water_geojson],
+    [stationSource, data.stations], [residentialSource, data.residential_geojson],
+  ]) {
+    vectorSource.clear()
+    if (geojson) vectorSource.addFeatures(format.readFeatures(geojson, projection))
+  }
+  nextTick(() => {
+    if (disposed || !source.getFeatures().length) return
+    map.updateSize()
+    map.getView().fit(source.getExtent(), {padding: [24,34,30,34], maxZoom: 14})
+  })
+  layer.changed()
+  stationLayer.changed()
+  showContext.value = data.district.id !== 0
+  contextLayer.setVisible(showContext.value)
+  loadContext(data.district.id, !showContext.value)
+
+  const url = new URL(location.href)
+  url.searchParams.delete('job')
+  url.searchParams.set('task', data.task_id)
+  history.replaceState(null, '', url)
+}
 let disposed = false
 
 function changeRegion() {
@@ -520,23 +575,24 @@ function loadSettings(data) {
   form.value = {
     ...analysisDefaults,
     district_id: data.district.id,
+    grid_size: saved.grid_size,
     drive_time_minutes: [5, 10].includes(saved.drive_time_minutes) ? saved.drive_time_minutes : analysisDefaults.drive_time_minutes,
     capacity_scenario: presetByCapacity[capacity] ?? analysisDefaults.capacity_scenario,
     activity_scenario: saved.activity_scenario ?? analysisDefaults.activity_scenario,
     activity_radius_m: saved.activity_radius_m ?? analysisDefaults.activity_radius_m,
   }
-  changeRegion()
   loadedSettings.value = JSON.stringify(form.value)
 }
 
 async function openLatestCity() {
   try {
     const {data} = await request.get('/api/v1/supply-demand/city-jobs/latest')
-    if (data.task_id && form.value.district_id === 0 && !disposed && !busy.value) {
+    if (data.task_id && !disposed && !busy.value) {
       const saved = await request.get(`/api/v1/supply-demand/tasks/${data.task_id}`, {
         params: {view:'map'}, timeout:30000,
       })
-      if (form.value.district_id === 0 && !disposed && !busy.value) display(saved.data)
+      const scope = form.value.district_id
+      if (!busy.value && (scope === 0 || !result.value)) display(saved.data, scope)
     }
   } catch {
     // Older backends and installations without a saved global result can run a fresh analysis.
@@ -545,7 +601,13 @@ async function openLatestCity() {
 
 function selectRegion() {
   changeRegion()
-  if (form.value.district_id === 0 && result.value?.district.id !== 0) openLatestCity()
+  const id = form.value.district_id
+  if (result.value?.district.id === 0) {
+    districtId.value = id || null
+    changeDistrict()
+  } else if (id === 0 && !loadingSaved.value) {
+    openLatestCity()
+  }
 }
 
 function toggleContext() {
@@ -576,8 +638,6 @@ async function loadCityJob(taskId) {
 }
 
 async function analyze() {
-  form.value.district_id = 0
-  form.value.grid_size = 1000
   if (form.value.district_id == null || busy.value) return
   if (!(form.value.activity_radius_m >= 500 && form.value.activity_radius_m <= 20000)) {
     settings.value = true
@@ -620,7 +680,14 @@ function download() {
   a.href = new URL(`/api/v1/supply-demand/tasks/${result.value.task_id}/download`, request.defaults.baseURL || location.origin).href
   a.click()
 }
-function resetView(){const extent=source.getFeatures().length?source.getExtent():contextSource.getExtent();if(extent.every(Number.isFinite))map.getView().fit(extent,{padding:[24,34,30,34],duration:350})}
+function resetView() {
+  if (streetId.value != null) fitRegion(streetSource, streetId.value)
+  else if (districtId.value != null && regionalStats.value) fitRegion(districtSource, districtId.value)
+  else {
+    const extent = source.getFeatures().length ? source.getExtent() : contextSource.getExtent()
+    if (extent.every(Number.isFinite)) map.getView().fit(extent, {padding:[24,34,30,34],duration:350})
+  }
+}
 onMounted(async()=>{
   map=new Map({target:container.value,layers:[basemap,contextLayer,layer,waterLayer,boundaryLayer,mapLabels,createWuhanBoundaryLayer('EPSG:4326'),residentialLayer,stationLayer,selectionLayer,
 districtLayer,streetLayer],view:new View({projection:'EPSG:4326',center:[114.3,30.6],zoom:11})})
@@ -640,15 +707,20 @@ districtLayer,streetLayer],view:new View({projection:'EPSG:4326',center:[114.3,3
       selectionSource.clear()
     }
   })
+  request.get('/api/v1/supply-demand/regions').then(({data}) => {
+    regions.value = data
+  }).catch(() => {
+    regionsError.value = '行政区列表加载失败，请刷新页面重试。'
+  })
+  request.get('/api/v1/supply-demand/population-sources').then(({data}) => {
+    sources.value = data
+  }).catch(() => {
+    // A saved result includes its population source.
+  })
+  const params = new URLSearchParams(location.search)
+  const task = params.get('task')
+  const job = params.get('job')
   try {
-    const [r,p] = await Promise.all([request.get('/api/v1/supply-demand/regions'), request.get('/api/v1/supply-demand/population-sources')])
-    regions.value = r.data
-    sources.value = p.data
-    form.value.district_id = r.data[0]?.id
-    changeRegion()
-    const params = new URLSearchParams(location.search)
-    const task = params.get('task')
-    const job = params.get('job')
     if (task) {
       const saved = await request.get(`/api/v1/supply-demand/tasks/${encodeURIComponent(task)}`, {params:{view:'map'}, timeout:30000})
       display(saved.data)
@@ -656,14 +728,15 @@ districtLayer,streetLayer],view:new View({projection:'EPSG:4326',center:[114.3,3
       busy.value = true
       analysisStage.value = 'starting'
       await loadCityJob(encodeURIComponent(job))
-    } else if (form.value.district_id != null) {
-      if (form.value.district_id === 0) await openLatestCity()
+    } else {
+      await openLatestCity()
       if (!result.value && !busy.value && !disposed) loadContext(form.value.district_id,form.value.district_id===0)
     }
   } catch (e) {
     error.value = e.message
   } finally {
-    busy.value = false
+    loadingSaved.value = false
+    if (job && !task) busy.value = false
   }
 })
 onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
@@ -688,43 +761,34 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
           :key="m.key" type="button" :aria-pressed="metric===m.key" @click="selectMetric(m.key)">{{m.label}}</button>
       </nav>
       <div class="sd-actions">
-        <template v-if="result?.district.id === 0">
-          <label class="sd-region">
-            <select v-model="districtId"
-                    :disabled="regionalBusy || busy"
-                    @change="changeDistrict">
-              <option :value="null">武汉全域</option>
-              <option v-for="f in districtOptions"
-                      :key="f.properties.id"
-                      :value="f.properties.id">
-                {{f.properties.name}}
-              </option>
-            </select>
-          </label>
+        <label class="sd-region">
+          <select v-model="form.district_id" aria-label="分析范围" :disabled="busy" @change="selectRegion">
+            <option :value="0">武汉全域</option>
+            <option v-for="region in regions.filter(region => region.id !== 0)"
+                    :key="region.id" :value="region.id">{{region.name}}</option>
+          </select>
+        </label>
 
-          <label v-if="districtId != null" class="sd-region">
+        <label v-if="result?.district.id === 0 && districtId != null && streetOptions.length" class="sd-region">
             <select v-model="streetId"
-                    :disabled="!streetOptions.length || busy"
+                    aria-label="街道统计范围" :disabled="busy"
                     @change="changeStreet">
-              <option :value="null">
-                {{streetOptions.length ? '全部街道' : '暂无街道数据'}}
-              </option>
+              <option :value="null">全部街道</option>
               <option v-for="f in streetOptions"
                       :key="f.properties.id"
                       :value="f.properties.id">
                 {{f.properties.name}}
               </option>
             </select>
-          </label>
-        </template>
+        </label>
 
-        <span v-else>武汉全域分析</span>
         <button class="sd-secondary sd-settings-toggle" @click="settings=!settings"><Icon name="sliders" :size="16"/>分析设置</button>
-        <button class="sd-primary" :disabled="busy||form.district_id==null" @click="analyze"><span :class="{'sd-spin':busy}"><Icon :name="busy?'target':'bolt'" :size="17"/></span>{{busy?'正在计算':'运行分析'}}</button>
+        <button class="sd-primary" :disabled="busy||form.district_id==null" @click="analyze"><span :class="{'sd-spin':busy}"><Icon :name="busy?'target':'bolt'" :size="17"/></span>{{busy ? '正在计算' : form.district_id === 0 ? '运行分析' : '运行区级分析'}}</button>
         <button class="sd-secondary" type="button" aria-controls="sd-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen=!sidebarOpen">{{sidebarOpen?'收起侧栏':'展开侧栏'}}</button>
       </div>
     </header>
-    <div v-if="error" class="sd-alert" role="alert"><Icon name="info" :size="17"/>{{error}}<button @click="error=''">×</button></div><div v-if="result&&!result.water_mask" class="sd-dirty">旧结果尚未扣除水域，请点击“运行分析”重新计算。</div><div v-if="result&&!result.classification" class="sd-dirty">这是旧版需求圈结果，尚未区分需求高低，请重新运行分析。</div><div v-if="result&&result.district.id!==0&&!result.residential_context" class="sd-dirty">旧任务未含住宅统计及分担情景，请重新运行分析。</div><div v-if="result&&!result.activity_model" class="sd-dirty">这是历史居民需求结果，未含到访需求。选择“居民＋POI活动分配”并重新运行可生成新版结果。</div><div v-if="isDirty" class="sd-dirty">参数已修改，当前仍显示上次结果。请运行分析以更新。</div>
+    <div v-if="regionsError" class="sd-alert" role="alert">{{regionsError}}</div>
+    <div v-if="error" class="sd-alert" role="alert"><Icon name="info" :size="17"/>{{error}}<button @click="error=''">×</button></div><div v-if="result&&!result.water_mask" class="sd-dirty">旧结果尚未扣除水域，请点击“运行分析”重新计算。</div><div v-if="result&&!result.classification" class="sd-dirty">这是旧版需求圈结果，尚未区分需求高低，请重新运行分析。</div><div v-if="result&&result.district.id!==0&&!result.residential_context" class="sd-dirty">旧任务未含住宅统计及分担情景，请重新运行分析。</div><div v-if="result&&!result.activity_model" class="sd-dirty">这是历史居民需求结果，未含到访需求。选择“居民＋POI活动分配”并重新运行可生成新版结果。</div><div v-if="isDirty" class="sd-dirty">{{districtId != null ? '当前按已有全域结果查看分区统计。点击“运行区级分析”按所选区重新计算。' : '分析范围或参数已修改，当前显示上次结果。请运行分析以更新。'}}</div>
     <div v-if="busy && result" class="sd-dirty" role="status">
       {{analysisStageLabel}}，当前可继续查看上次结果。
     </div>
@@ -739,11 +803,11 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
           <div v-for="(level, key) in stationLoadLevels" :key="key"><i class="sd-load-dot" :class="{hollow:key==='zero'||key==='unavailable'}" :style="{color:level.color}"></i>{{level.label}}<span>{{number(stationLoads.byLevel[key] || 0)}} 站</span></div>
           <div class="sd-note">点越大，分配次数越多</div>
         </template></details><button class="sd-fit" title="定位分析范围" @click="resetView"><Icon name="target"/></button><div class="sd-map-footer"><span>WGS84 · EPSG:4326</span></div>
-        <div v-if="busy && !result" class="sd-loading" role="status">
+        <div v-if="!result && (busy || loadingSaved)" class="sd-loading" role="status">
           <span class="sd-spin"><Icon name="target" :size="26"/></span>
-          <strong>{{analysisStageLabel}}</strong>
-          <small v-if="form.district_id===0">全域分析在后台运行</small>
-        </div><div v-if="!result&&!busy" class="sd-empty"><Icon name="layers" :size="32"/><strong>从一次分析开始</strong><p>选择行政区，运行人口与设施供需分析。</p><button class="sd-primary" @click="settings=true">配置分析参数</button></div>
+          <strong>{{busy ? analysisStageLabel : '正在加载上次分析结果'}}</strong>
+          <small v-if="busy && form.district_id===0">全域分析在后台运行</small>
+        </div><div v-if="!result && !busy && !loadingSaved" class="sd-empty"><Icon name="layers" :size="32"/><strong>从一次分析开始</strong><p>选择行政区，运行人口与设施供需分析。</p><button class="sd-primary" @click="settings=true">配置分析参数</button></div>
         <div v-if="settings" class="sd-settings">
           <div class="sd-panel-heading">
             <h2>分析设置</h2>
@@ -912,9 +976,10 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
             <p class="sd-note">约 3 km 见方，按可评估网格汇总。点击片区定位，单位为次/天。</p>
             <div class="area-list">
               <div><span>片区编号</span><span>需求</span><span>已满足</span><span>缺口</span></div>
-              <button v-for="a in areas" :key="a.id" @click="focusArea(a)">
+              <button v-for="a in areas.slice(0, areaLimit)" :key="a.id" @click="focusArea(a)">
                 <span>{{a.id}}</span><span>{{number(a.demand,1)}}</span><span>{{number(a.demand-a.gap,1)}}</span><span>{{number(a.gap,1)}}</span>
               </button>
+              <button v-if="areas.length > areaLimit" type="button" @click="areaLimit += listPageSize">显示更多片区</button>
             </div>
           </section>
           <section v-if="metric==='status' && result?.network" class="sd-section sd-network-screen">
@@ -922,11 +987,14 @@ onBeforeUnmount(()=>{disposed=true;contextVersion++;map?.setTarget(undefined)})
             <div v-for="group in screeningGroups" :key="group.status" class="sd-network-group">
               <span class="sd-network-dot" :style="group.swatch"></span>{{group.label}} · {{number(group.grids.length)}} 格
               <p v-if="group.grids.length" class="sd-network-amount">{{group.amountLabel}} {{number(group.total,1)}} 次/天</p>
-              <details v-if="group.grids.length">
+              <details v-if="group.grids.length" :key="result.task_id"
+                       @toggle="screeningLimits[group.status] = $event.target.open ? listPageSize : 0">
                 <summary>查看网格</summary>
-                <button v-for="grid in group.grids" :key="grid.properties.id" type="button" class="sd-text-button" @click="chooseRow(grid)">
+                <button v-for="grid in group.grids.slice(0, screeningLimits[group.status] || 0)" :key="grid.properties.id" type="button" class="sd-text-button" @click="chooseRow(grid)">
                   <span>{{grid.properties.id}}</span><span>{{number(grid.properties[group.amountKey],1)}} 次/天</span>
                 </button>
+                <button v-if="screeningLimits[group.status] && group.grids.length > screeningLimits[group.status]"
+                        type="button" class="sd-text-button" @click="screeningLimits[group.status] += listPageSize">显示更多网格</button>
               </details>
             </div>
           </section>

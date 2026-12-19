@@ -1,3 +1,5 @@
+# Backend runtime dependencies — reconstructed from known development environment.
+# Compare with the existing backend/requirements.txt before replacing it.
 fastapi==0.139.0
 uvicorn==0.50.2
 sqlalchemy==2.0.51
@@ -8,7 +10,7 @@ python-dotenv==1.2.2
 python-multipart==0.0.32
 requests==2.34.2
 httpx==0.28.1
-numpy==2.5.1
+numpy==2.5.0
 pandas==3.0.3
 scipy==1.16.2
 scikit-learn==1.7.2

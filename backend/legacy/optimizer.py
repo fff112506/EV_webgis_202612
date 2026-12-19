@@ -1,4 +1,7 @@
+from heapq import heapify, heappop, heappush
+
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 from sklearn.cluster import KMeans
 
@@ -102,34 +105,47 @@ def run_p_median_optimization(df, budget):
     n_points = len(df)
 
     final_indices = []
-    min_dist_to_facilities = np.full(n_points, np.inf)
+    selected = np.zeros(n_points, dtype=bool)
+    scores = np.empty(n_points)
+    nearest = None
+    batch_size = max(1, (8 * 1024**2) // (8 * max(1, n_points)))
+    use_lazy_scores = np.all(weights >= 0)
+    queue = []
 
-    for _ in range(min(k_limit, n_points)):
-        best_idx = -1
-        max_cost_reduction = -np.inf
+    for round_index in range(min(k_limit, n_points)):
+        if round_index < 2 or not use_lazy_scores:
+            for start in range(0, n_points, batch_size):
+                stop = min(start + batch_size, n_points)
+                block = cdist(coords[start:stop], coords)
+                block *= 111
+                if nearest is None:
+                    scores[start:stop] = -(block * weights).sum(axis=1)
+                else:
+                    np.minimum(block, nearest, out=block)
+                    np.subtract(nearest, block, out=block)
+                    block *= weights
+                    scores[start:stop] = block.sum(axis=1)
+            scores[selected] = -np.inf
+            best_idx = int(np.argmax(scores))
+            if round_index == 1 and use_lazy_scores:
+                queue = [(-score, idx, round_index) for idx, score in enumerate(scores)
+                         if idx != best_idx and not selected[idx]]
+                heapify(queue)
+        else:
+            # With nonnegative weights, a candidate's gain can only shrink as
+            # stations are added. Refresh the highest remaining bound until it wins.
+            while queue:
+                _, best_idx, scored_round = heappop(queue)
+                if scored_round == round_index:
+                    break
+                distances = cdist(coords[best_idx:best_idx + 1], coords)[0] * 111
+                gain = np.sum((nearest - np.minimum(nearest, distances)) * weights)
+                heappush(queue, (-gain, best_idx, round_index))
 
-        for candidate_idx in range(n_points):
-            if candidate_idx in final_indices:
-                continue
-            dist_to_candidate = (
-                np.linalg.norm(coords - coords[candidate_idx], axis=1) * 111
-            )
-            new_min_dist = np.minimum(min_dist_to_facilities, dist_to_candidate)
-
-            if _ == 0:
-                cost_reduction = -np.sum(new_min_dist * weights)
-            else:
-                cost_reduction = np.sum(
-                    (min_dist_to_facilities - new_min_dist) * weights
-                )
-
-            if cost_reduction > max_cost_reduction:
-                max_cost_reduction = cost_reduction
-                best_idx = candidate_idx
-                best_new_min_dist = new_min_dist
-
+        selected[best_idx] = True
         final_indices.append(best_idx)
-        min_dist_to_facilities = best_new_min_dist
+        chosen_distances = cdist(coords[best_idx:best_idx + 1], coords)[0] * 111
+        nearest = chosen_distances if nearest is None else np.minimum(nearest, chosen_distances)
 
     result_df = df.iloc[final_indices].copy()
     result_df["algorithm"] = "P-Median (Greedy)"
@@ -146,31 +162,48 @@ def run_mclp_optimization(df, budget, service_radius_km=2.0):
     n_points = len(df)
 
     final_indices = []
+    selected = np.zeros(n_points, dtype=bool)
     is_covered = np.zeros(n_points, dtype=bool)
+    neighborhoods = None
+    if service_radius_km >= 0 and n_points:
+        tree = cKDTree(coords)
+        # Expand the tree query to cover roundoff, then use the original test.
+        radius = np.nextafter(service_radius_km / 111, np.inf)
+        counts = tree.query_ball_point(coords, radius, return_length=True)
+        if counts.sum() <= 4_000_000:
+            neighborhoods = []
+            for start in range(0, n_points, 256):
+                nearby = tree.query_ball_point(coords[start:start + 256], radius, return_sorted=True)
+                for idx, indices in enumerate(nearby, start):
+                    indices = np.asarray(indices, dtype=np.intp)
+                    distances = np.linalg.norm(coords[indices] - coords[idx], axis=1) * 111
+                    neighborhoods.append(indices[distances <= service_radius_km])
 
     for _ in range(min(k_limit, n_points)):
         best_idx = -1
         max_covered_weight = -1
 
         for candidate_idx in range(n_points):
-            if candidate_idx in final_indices:
+            if selected[candidate_idx]:
                 continue
-            dist_to_candidate = (
-                np.linalg.norm(coords - coords[candidate_idx], axis=1) * 111
-            )
-            within_radius_mask = dist_to_candidate <= service_radius_km
-            newly_covered_mask = within_radius_mask & (~is_covered)
-            covered_weight = np.sum(weights[newly_covered_mask])
+            if neighborhoods is None:
+                distances = np.linalg.norm(coords - coords[candidate_idx], axis=1) * 111
+                new_indices = np.flatnonzero((distances <= service_radius_km) & ~is_covered)
+            else:
+                indices = neighborhoods[candidate_idx]
+                new_indices = indices[~is_covered[indices]]
+            covered_weight = np.sum(weights[new_indices])
 
             if covered_weight > max_covered_weight:
                 max_covered_weight = covered_weight
                 best_idx = candidate_idx
-                best_coverage_mask = newly_covered_mask
+                best_new_indices = new_indices
 
         if max_covered_weight <= 0:
             break
         final_indices.append(best_idx)
-        is_covered = is_covered | best_coverage_mask
+        selected[best_idx] = True
+        is_covered[best_new_indices] = True
 
     result_df = df.iloc[final_indices].copy()
     result_df["algorithm"] = "MCLP"

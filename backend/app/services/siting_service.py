@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from hashlib import sha256
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -74,18 +75,54 @@ async def import_legacy_schemes(
     imported = []
     for algorithm, items in grouped_results.items():
         model_type = model_type_map.get(algorithm, "multi_objective")
-        existing_id = db.execute(
+        scheme_name = request.report_name
+        if len(grouped_results) > 1:
+            scheme_name = f"{request.report_name} · {algorithm}"
+        scheme_name = scheme_name[:100]
+        fingerprint = sha256(json.dumps(
+            [request.report_name, request.parameters, [item.model_dump() for item in items]],
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+
+        # Report IDs belong to the local report database and can be reused after a restore.
+        # Hold the lock through this scheme's insert so simultaneous retries cannot duplicate it.
+        report_id = str(request.report_id)
+        db.execute(text("SELECT pg_advisory_xact_lock(57109, hashtext(:report_id))"), {"report_id": report_id})
+        matches = db.execute(
             text(
                 """
-                SELECT id
+                SELECT id, scheme_name, site_count, parameters_json
                 FROM public.siting_schemes
                 WHERE parameters_json ->> 'legacy_report_id' = :report_id
                   AND model_type = :model_type
-                LIMIT 1
+                ORDER BY id
                 """
             ),
-            {"report_id": str(request.report_id), "model_type": model_type},
-        ).scalar()
+            {"report_id": report_id, "model_type": model_type},
+        ).mappings().all()
+        existing_id = None
+        for match in matches:
+            stored = match["parameters_json"] or {}
+            stored_fingerprint = stored.get("legacy_report_fingerprint")
+            if stored_fingerprint == fingerprint:
+                existing_id = match["id"]
+                break
+            if stored_fingerprint or match["site_count"] != len(items):
+                continue
+            if match["scheme_name"] != scheme_name and not all(
+                stored.get(key) == value for key, value in request.parameters.items()
+                if key not in {"metrics", "legacy_report_id", "legacy_algorithm"}
+            ):
+                continue
+            coordinates = db.execute(text("""
+                SELECT longitude, latitude
+                FROM public.siting_scheme_sites
+                WHERE scheme_id = :scheme_id
+                ORDER BY site_id
+            """), {"scheme_id": match["id"]}).tuples().all()
+            if coordinates == [(item.lng, item.lat) for item in items]:
+                existing_id = match["id"]
+                break
         if existing_id:
             imported.append({"scheme_id": int(existing_id), "model_type": model_type})
             continue
@@ -115,12 +152,9 @@ async def import_legacy_schemes(
                 }
             )
 
-        scheme_name = request.report_name
-        if len(grouped_results) > 1:
-            scheme_name = f"{request.report_name} · {algorithm}"
         scheme_id = repository.save_scheme(
             scheme={
-                "scheme_name": scheme_name[:100],
+                "scheme_name": scheme_name,
                 "model_type": model_type,
                 "model_status": "imported",
                 "site_count": len(selected_sites),
@@ -130,6 +164,7 @@ async def import_legacy_schemes(
                     **request.parameters,
                     "legacy_report_id": request.report_id,
                     "legacy_algorithm": algorithm,
+                    "legacy_report_fingerprint": fingerprint,
                     "metrics": {
                         "total_demand": 0,
                         "covered_demand": 0,
