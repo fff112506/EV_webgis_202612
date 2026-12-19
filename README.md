@@ -102,7 +102,7 @@
 | ------ | --------------------- |
 | 前端框架   | Vue                   |
 | 前端构建   | Vite                  |
-| 地图开发   | SuperMap iClient3D    |
+| 地图开发   | GeoServer    |
 | 后端框架   | Python、FastAPI        |
 | 空间数据库  | PostgreSQL 17         |
 | 空间扩展   | PostGIS 3.6           |
@@ -306,11 +306,7 @@ Test-Path .\frontend\dist\index.html
 powershell.exe -ExecutionPolicy Bypass -File .\start.ps1
 ```
 
-该脚本会检查 `.venv`、`backend/.env`、`frontend/dist/index.html`，进入 `backend` 目录，设置 Rasterio/GDAL 相关数据路径，并启动 FastAPI 后端服务：
-
-```powershell
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
+该脚本会检查 `.venv`、`backend/.env`、`frontend/dist/index.html`，进入 `backend` 目录，设置 Rasterio/GDAL 相关数据路径，并启动 FastAPI 后端服务。
 
 启动成功后，访问前端页面：
 
