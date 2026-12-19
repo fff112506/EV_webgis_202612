@@ -1,5 +1,5 @@
 import { createApp } from 'vue'
-import '@supermapgis/iclient-ol/dist/iclient-openlayers.css'
+import 'ol/ol.css'
 import './style.css'
 import App from './App.vue'
 

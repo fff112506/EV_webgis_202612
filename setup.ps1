@@ -9,7 +9,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Backend dependency installation failed.' }
     if (-not (Test-Path 'backend\.env')) {
         Copy-Item -LiteralPath 'backend\.env.example' -Destination 'backend\.env'
-        Write-Warning 'Configure PostgreSQL and SuperMap in backend/.env.'
+        Write-Warning 'Configure PostgreSQL/PostGIS and GeoServer in backend/.env.'
     }
     Set-Location frontend
     & npm.cmd ci

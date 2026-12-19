@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from hashlib import sha256
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -8,6 +9,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.config.model_defaults import (
     DEFAULT_DEMAND_WEIGHT_FIELD,
@@ -17,7 +19,6 @@ from app.config.model_defaults import (
     resolve_model_parameters,
 )
 from app.core.config import get_settings
-from app.gateways.spatial_client import spatial_client
 from app.repositories.siting_repository import SitingRepository
 from app.schemas.siting import (
     Bounds,
@@ -33,16 +34,14 @@ from app.schemas.siting import (
     SitingResultData,
     SitingSchemeAnalysisRequest,
 )
-from app.services.evaluation.evaluation_service import evaluate_schemes
+from app.services.coverage_network import get_network, reachable_coverage
+from app.services.evaluation.evaluation_service import evaluate_scheme_policy, evaluate_schemes
 from app.services.optimizers.siting_models import run_location_model
 from app.services.siting_candidate_service import build_candidate_points_from_source
 
 AVERAGE_SITE_COST = 800000.0
 DEFAULT_COVERAGE_RADIUS_METERS = 1500.0
 EXISTING_STATION_EXCLUSION_DISTANCE_METER = 150.0
-ANALYSIS_DATASET_SRID = 4547
-
-settings = get_settings()
 
 
 async def get_models() -> Dict[str, Any]:
@@ -76,18 +75,54 @@ async def import_legacy_schemes(
     imported = []
     for algorithm, items in grouped_results.items():
         model_type = model_type_map.get(algorithm, "multi_objective")
-        existing_id = db.execute(
+        scheme_name = request.report_name
+        if len(grouped_results) > 1:
+            scheme_name = f"{request.report_name} · {algorithm}"
+        scheme_name = scheme_name[:100]
+        fingerprint = sha256(json.dumps(
+            [request.report_name, request.parameters, [item.model_dump() for item in items]],
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+
+        # Report IDs belong to the local report database and can be reused after a restore.
+        # Hold the lock through this scheme's insert so simultaneous retries cannot duplicate it.
+        report_id = str(request.report_id)
+        db.execute(text("SELECT pg_advisory_xact_lock(57109, hashtext(:report_id))"), {"report_id": report_id})
+        matches = db.execute(
             text(
                 """
-                SELECT id
+                SELECT id, scheme_name, site_count, parameters_json
                 FROM public.siting_schemes
                 WHERE parameters_json ->> 'legacy_report_id' = :report_id
                   AND model_type = :model_type
-                LIMIT 1
+                ORDER BY id
                 """
             ),
-            {"report_id": str(request.report_id), "model_type": model_type},
-        ).scalar()
+            {"report_id": report_id, "model_type": model_type},
+        ).mappings().all()
+        existing_id = None
+        for match in matches:
+            stored = match["parameters_json"] or {}
+            stored_fingerprint = stored.get("legacy_report_fingerprint")
+            if stored_fingerprint == fingerprint:
+                existing_id = match["id"]
+                break
+            if stored_fingerprint or match["site_count"] != len(items):
+                continue
+            if match["scheme_name"] != scheme_name and not all(
+                stored.get(key) == value for key, value in request.parameters.items()
+                if key not in {"metrics", "legacy_report_id", "legacy_algorithm"}
+            ):
+                continue
+            coordinates = db.execute(text("""
+                SELECT longitude, latitude
+                FROM public.siting_scheme_sites
+                WHERE scheme_id = :scheme_id
+                ORDER BY site_id
+            """), {"scheme_id": match["id"]}).tuples().all()
+            if coordinates == [(item.lng, item.lat) for item in items]:
+                existing_id = match["id"]
+                break
         if existing_id:
             imported.append({"scheme_id": int(existing_id), "model_type": model_type})
             continue
@@ -117,12 +152,9 @@ async def import_legacy_schemes(
                 }
             )
 
-        scheme_name = request.report_name
-        if len(grouped_results) > 1:
-            scheme_name = f"{request.report_name} · {algorithm}"
         scheme_id = repository.save_scheme(
             scheme={
-                "scheme_name": scheme_name[:100],
+                "scheme_name": scheme_name,
                 "model_type": model_type,
                 "model_status": "imported",
                 "site_count": len(selected_sites),
@@ -132,6 +164,7 @@ async def import_legacy_schemes(
                     **request.parameters,
                     "legacy_report_id": request.report_id,
                     "legacy_algorithm": algorithm,
+                    "legacy_report_fingerprint": fingerprint,
                     "metrics": {
                         "total_demand": 0,
                         "covered_demand": 0,
@@ -167,12 +200,20 @@ async def list_schemes(
     model_type: Optional[str],
     scheme_name: Optional[str],
     created_at: Optional[str],
+    include_scores: bool = False,
 ) -> Dict[str, Any]:
     repository = SitingRepository(db)
     repository.ensure_tables()
     rows = repository.list_schemes(
         model_type=model_type, scheme_name=scheme_name, created_at=created_at
     )
+    if include_scores and rows:
+        evaluations = {
+            detail["scheme_id"]: evaluate_scheme_policy(detail)["policy_score"]
+            for detail in _scheme_evaluation_details(repository, rows)
+        }
+        for row in rows:
+            row["library_score"] = evaluations.get(row["scheme_id"])
     return {"schemes": rows}
 
 
@@ -203,21 +244,13 @@ async def rename_scheme(
     return {"scheme_id": scheme_id, "scheme_name": scheme_name}
 
 
-async def compare_schemes(db: Session, scheme_ids: List[int]) -> Dict[str, Any]:
-    repository = SitingRepository(db)
-    repository.ensure_tables()
-    rows = repository.get_scheme_metrics(scheme_ids)
-    if not rows:
-        raise _http_error("未查询到可对比方案", code=status.HTTP_404_NOT_FOUND)
-
+def _scheme_evaluation_details(
+    repository: SitingRepository, rows: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
     try:
         # Fairness is evaluated against the complete Wuhan demand dataset,
         # rather than the optimization sample stored in an individual scheme.
-        all_demand_rows = repository.get_demand_points(
-            weight_field=DEFAULT_DEMAND_WEIGHT_FIELD,
-            district=None,
-            limit=None,
-        )
+        all_demand_rows, _ = repository.get_evaluation_demand_points(DEFAULT_DEMAND_WEIGHT_FIELD)
     except SQLAlchemyError as exc:
         raise _http_error(
             "行政区公平性评价数据读取失败",
@@ -239,6 +272,16 @@ async def compare_schemes(db: Session, scheme_ids: List[int]) -> Dict[str, Any]:
                 demand_rows=all_demand_rows,
             )
         )
+    return details
+
+
+async def compare_schemes(db: Session, scheme_ids: List[int]) -> Dict[str, Any]:
+    repository = SitingRepository(db)
+    repository.ensure_tables()
+    rows = repository.get_scheme_metrics(scheme_ids)
+    if not rows:
+        raise _http_error("未查询到可对比方案", code=status.HTTP_404_NOT_FOUND)
+    details = _scheme_evaluation_details(repository, rows)
     if not details:
         raise _http_error("未查询到可对比方案详情", code=status.HTTP_404_NOT_FOUND)
 
@@ -616,6 +659,10 @@ def _extract_saved_service_radius(
     )
     radius = user_parameters.get("service_radius")
     try:
+        if isinstance(parameters, dict) and parameters.get("legacy_report_id") is not None:
+            max_dist = float(parameters.get("max_dist") or 0)
+            if max_dist > 0:
+                return min(20.0, max(0.1, max_dist)) * 1000.0
         if radius is not None:
             return float(radius) if float(radius) > 0 else None
         # Historical schemes may not have persisted a radius. The platform's
@@ -1043,14 +1090,21 @@ def _recalculate_full_demand_metrics(
         ],
         dtype=float,
     )
-    nearest_distances = np.min(
-        _haversine_distance_matrix(demand_coords, site_coords), axis=1
-    )
+    distances = _haversine_distance_matrix(demand_coords, site_coords)
+    nearest_sites = distances.argmin(axis=1)
+    nearest_distances = distances[np.arange(len(demand_rows)), nearest_sites]
     weights = np.asarray(
         [float(row.get("demand_weight") or 0.0) for row in demand_rows],
         dtype=float,
     )
     covered_mask = nearest_distances <= service_radius
+    if result_data.scheme.model_status == "imported":
+        covered_sites = nearest_sites[covered_mask]
+        site_counts = np.bincount(covered_sites, minlength=len(site_coords))
+        site_weights = np.bincount(covered_sites, weights=weights[covered_mask], minlength=len(site_coords))
+        for index, site in enumerate(result_data.selected_sites):
+            site.service_count = int(site_counts[index])
+            site.assigned_demand = round(float(site_weights[index]), 4)
     total_weight = float(weights.sum())
     covered_weight = float(weights[covered_mask].sum())
 
@@ -1655,8 +1709,8 @@ async def analyze_scheme(
             code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         )
 
-    all_demand_rows: List[Dict[str, Any]] = []
     distance_in_meter: Optional[float] = None
+    demand_district = None
     if request.analysis_type == "buffer":
         districts = {
             point.district for point in result_data.demand_points if point.district
@@ -1665,29 +1719,17 @@ async def analyze_scheme(
         distance_in_meter = float(request.distance_value)
         if request.distance_unit == "kilometer":
             distance_in_meter *= 1000.0
-        try:
-            all_demand_rows = repository.get_demand_points(
-                weight_field=DEFAULT_DEMAND_WEIGHT_FIELD,
-                district=demand_district,
-                limit=None,
-            )
-            _recalculate_full_demand_metrics(
-                result_data=result_data,
-                demand_rows=all_demand_rows,
-                service_radius=distance_in_meter,
-            )
-        except SQLAlchemyError as exc:
-            raise _http_error(
-                "全量需求覆盖评估失败",
-                code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail={"error": str(exc)},
-            )
-
-    if not all_demand_rows:
-        all_demand_rows = repository.get_demand_points(
-            weight_field=DEFAULT_DEMAND_WEIGHT_FIELD,
-            district=None,
-            limit=None,
+    try:
+        all_demand_rows, demand_source = repository.get_evaluation_demand_points(
+            DEFAULT_DEMAND_WEIGHT_FIELD, demand_district
+        )
+    except SQLAlchemyError as exc:
+        raise _http_error("需求评价数据读取失败", code=status.HTTP_503_SERVICE_UNAVAILABLE) from exc
+    if distance_in_meter is not None:
+        _recalculate_full_demand_metrics(
+            result_data=result_data,
+            demand_rows=all_demand_rows,
+            service_radius=distance_in_meter,
         )
 
     map_result = await _build_scheme_analysis_map_result(
@@ -1704,6 +1746,8 @@ async def analyze_scheme(
         demand_rows=all_demand_rows,
         service_radius=distance_in_meter,
     )
+    summary["service_coverage"]["demand_source"] = demand_source
+    summary["service_coverage"]["service_radius_meter"] = distance_in_meter
     repository.update_scheme_metrics(scheme_id, result_data.metrics.model_dump())
     repository.save_scheme_analysis(
         scheme_id=scheme_id,
@@ -1730,22 +1774,22 @@ async def get_scheme_analysis(db: Session, scheme_id: int) -> Dict[str, Any]:
 
     saved = repository.get_scheme_analysis(scheme_id)
     if not saved:
-        return await analyze_scheme(db, scheme_id, SitingSchemeAnalysisRequest())
+        radius = _extract_saved_service_radius(row) or DEFAULT_COVERAGE_RADIUS_METERS
+        return await analyze_scheme(db, scheme_id, SitingSchemeAnalysisRequest(distance_value=radius))
 
     result_data = _hydrate_saved_scheme(row)
-    map_result = _enrich_saved_demand_poi_types(repository, saved["map_result_json"])
+    saved_coverage = (saved.get("summary_json") or {}).get("service_coverage") or {}
+    map_result = saved["map_result_json"]
     service_radius = (
-        _extract_saved_service_radius(row)
+        saved_coverage.get("service_radius_meter") or _extract_saved_service_radius(row)
         if saved["analysis_type"] == "buffer"
         else None
     )
     demand_rows: List[Dict[str, Any]] = []
+    demand_source = saved_coverage.get("demand_source")
     try:
-        demand_rows = repository.get_demand_points(
-            weight_field=DEFAULT_DEMAND_WEIGHT_FIELD,
-            district=None,
-            limit=None,
-        )
+        demand_rows, demand_source = repository.get_evaluation_demand_points(DEFAULT_DEMAND_WEIGHT_FIELD)
+        map_result = _enrich_saved_demand_poi_types(map_result, demand_rows)
         if service_radius is not None:
             _recalculate_full_demand_metrics(
                 result_data=result_data,
@@ -1763,6 +1807,8 @@ async def get_scheme_analysis(db: Session, scheme_id: int) -> Dict[str, Any]:
         demand_rows=demand_rows or None,
         service_radius=service_radius,
     )
+    summary["service_coverage"]["demand_source"] = demand_source
+    summary["service_coverage"]["service_radius_meter"] = service_radius
 
     return {
         "scheme_id": scheme_id,
@@ -1818,8 +1864,8 @@ def _enrich_demand_points_with_metadata(
 
 
 def _enrich_saved_demand_poi_types(
-    repository: SitingRepository,
     map_result: Dict[str, Any],
+    demand_rows: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     if not isinstance(map_result, dict):
         return map_result
@@ -1832,11 +1878,6 @@ def _enrich_saved_demand_poi_types(
     if not isinstance(features, list) or not features:
         return map_result
 
-    demand_rows = repository.get_demand_points(
-        weight_field=DEFAULT_DEMAND_WEIGHT_FIELD,
-        district=None,
-        limit=None,
-    )
     demand_points = []
     for feature in features:
         properties = feature.get("properties") or {}
@@ -1899,13 +1940,13 @@ async def _build_scheme_analysis_map_result(
                 }
                 for item in demand_rows
             ]
-    service_areas = await _build_scheme_service_area_geojson(
-        db=db,
-        selected_sites=result_data.selected_sites,
-        analysis_type=analysis_type,
-        distance_value=distance_value,
-        distance_unit=distance_unit,
-    )
+    try:
+        service_areas = await run_in_threadpool(
+            _build_scheme_service_area_geojson,
+            db, result_data.selected_sites, analysis_type, distance_value, distance_unit,
+        )
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "服务区计算失败，请检查 PostGIS 和道路数据") from exc
     return {
         "selected_sites": {
             "type": "FeatureCollection",
@@ -1972,261 +2013,62 @@ async def _build_scheme_analysis_map_result(
     }
 
 
-async def _build_scheme_service_area_geojson(
+def _build_scheme_service_area_geojson(
     db: Session,
     selected_sites: List[SelectedSite],
     analysis_type: str,
     distance_value: float,
     distance_unit: str,
 ) -> Dict[str, Any]:
-    if analysis_type in {"network_distance", "network_time"}:
-        return await _build_network_service_areas_from_sites(
-            db,
-            selected_sites,
-            analysis_type,
-            distance_value,
-            distance_unit,
-        )
-    return await _build_supermap_buffer_service_areas_from_sites(
-        db,
-        selected_sites,
-        distance_value,
-        distance_unit,
-    )
-
-
-async def _build_supermap_buffer_service_areas_from_sites(
-    db: Session,
-    selected_sites: List[SelectedSite],
-    distance_value: float,
-    distance_unit: str,
-) -> Dict[str, Any]:
-    distance_meter = float(
-        distance_value * 1000 if distance_unit == "kilometer" else distance_value
-    )
-    source_table = f"scheme_analysis_sites_{int(datetime.now().timestamp())}"
-    source_dataset = f"{source_table}@{settings.supermap_spatial_datasource}"
-    result_table = f"scheme_analysis_buffer_{int(datetime.now().timestamp())}"
-
-    try:
-        db.execute(text(f'DROP TABLE IF EXISTS public."{source_table}"'))
-        db.execute(
-            text(
-                f"""
-                CREATE TABLE public."{source_table}" (
-                    smid BIGINT PRIMARY KEY,
-                    smgeometry geometry(POINT, {ANALYSIS_DATASET_SRID}) NOT NULL,
-                    site_name VARCHAR(255) NULL
-                )
-                """
-            )
-        )
-
-        for index, site in enumerate(selected_sites, start=1):
-            db.execute(
-                text(
-                    f"""
-                    INSERT INTO public."{source_table}" (smid, smgeometry, site_name)
-                    VALUES (
-                        :smid,
-                        ST_Transform(
-                            ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326),
-                            {ANALYSIS_DATASET_SRID}
-                        ),
-                        :site_name
-                    )
-                    """
-                ),
-                {
-                    "smid": index,
-                    "longitude": float(site.longitude),
-                    "latitude": float(site.latitude),
-                    "site_name": site.name,
-                },
-            )
-        db.commit()
-
-        await spatial_client.create_dataset_buffer(
-            dataset_name=source_dataset,
-            attribute_filter="SmID >= 1",
-            distance_meter=distance_meter,
-            result_dataset_name=result_table,
-            is_union=False,
-        )
-
-        rows = (
-            db.execute(
-                text(
-                    f"""
-                SELECT
-                    smid,
-                    ST_AsGeoJSON(
-                        ST_Transform(
-                            ST_SetSRID(smgeometry, {ANALYSIS_DATASET_SRID}),
-                            4326
-                        )
-                    ) AS geometry_json
-                FROM public."{result_table}"
-                ORDER BY smid
-                """
-                )
-            )
-            .mappings()
-            .all()
-        )
-
-        return {
-            "type": "FeatureCollection",
-            "features": [
-                {
-                    "type": "Feature",
-                    "geometry": json.loads(row["geometry_json"]),
-                    "properties": {"id": int(row["smid"])},
-                }
-                for row in rows
-            ],
-        }
-    except Exception:
-        return _build_postgis_buffer_fallback(db, selected_sites, distance_meter)
-    finally:
-        try:
-            db.execute(text(f'DROP TABLE IF EXISTS public."{source_table}"'))
-            db.commit()
-        except Exception:
-            db.rollback()
-
-
-def _build_postgis_buffer_fallback(
-    db: Session,
-    selected_sites: List[SelectedSite],
-    distance_meter: float,
-) -> Dict[str, Any]:
+    """Preserve one WGS84 feature per site without staging database tables."""
+    is_time = analysis_type == "network_time"
+    cutoff = distance_value * 1000 if not is_time and distance_unit == "kilometer" else distance_value
     features = []
+    network = None
+    if analysis_type != "buffer":
+        network = get_network(db)
+        working_graph = network.graph.copy()
+        settings = get_settings()
+
     for index, site in enumerate(selected_sites, start=1):
-        row = (
-            db.execute(
-                text(
-                    """
-                SELECT ST_AsGeoJSON(
-                    ST_Buffer(
-                        geography(ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326)),
-                        :distance_meter
-                    )::geometry
-                ) AS geometry_json
-                """
-                ),
-                {
-                    "longitude": float(site.longitude),
-                    "latitude": float(site.latitude),
-                    "distance_meter": distance_meter,
-                },
+        coords = {"longitude": float(site.longitude), "latitude": float(site.latitude)}
+        properties = {"id": index, "site_id": site.site_id, "name": site.name}
+        if network is None:
+            geometry_json = db.execute(text("""
+                SELECT ST_AsGeoJSON(ST_Buffer(
+                    ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326)::geography,
+                    :radius
+                )::geometry)
+            """), {**coords, "radius": cutoff}).scalar_one()
+        else:
+            center = db.execute(text("""
+                SELECT ST_X(point) AS x, ST_Y(point) AS y FROM (
+                    SELECT ST_Transform(ST_SetSRID(
+                        ST_MakePoint(:longitude, :latitude), 4326), 4547) AS point
+                ) projected
+            """), coords).mappings().one()
+            area, diagnostics = reachable_coverage(
+                network, [{"id": site.site_id, "x": center["x"], "y": center["y"]}],
+                cutoff, "time" if is_time else "distance",
+                snap_tolerance=settings.coverage_snap_tolerance_m,
+                connector_speed=settings.coverage_connector_speed_kmh,
+                road_buffer=settings.coverage_road_buffer_m,
+                working_graph=working_graph,
             )
-            .mappings()
-            .first()
-        )
-        features.append(
-            {
-                "type": "Feature",
-                "geometry": json.loads(row["geometry_json"]),
-                "properties": {"id": index, "site_id": site.site_id, "name": site.name},
-            }
-        )
+            if area.is_empty:
+                reason = "；".join(diagnostics["warnings"]) or "没有可达路段"
+                raise HTTPException(422, f"站点 {site.site_id} 无法生成路网服务区：{reason}")
+            geometry_json = db.execute(text("""
+                SELECT ST_AsGeoJSON(ST_Transform(ST_GeomFromWKB(:geometry, 4547), 4326))
+            """), {"geometry": area.wkb}).scalar_one()
+            properties.update(coverage_method=diagnostics["coverage_method"],
+                              direction=diagnostics["direction"])
+        features.append({
+            "type": "Feature",
+            "geometry": json.loads(geometry_json),
+            "properties": properties,
+        })
     return {"type": "FeatureCollection", "features": features}
-
-
-async def _build_network_service_areas_from_sites(
-    db: Session,
-    selected_sites: List[SelectedSite],
-    analysis_type: str,
-    distance_value: float,
-    distance_unit: str,
-) -> Dict[str, Any]:
-    centers = []
-    for site in selected_sites:
-        row = (
-            db.execute(
-                text(
-                    """
-                SELECT
-                    ST_X(ST_Transform(ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326), 4547)) AS x,
-                    ST_Y(ST_Transform(ST_SetSRID(ST_MakePoint(:longitude, :latitude), 4326), 4547)) AS y
-                """
-                ),
-                {
-                    "longitude": float(site.longitude),
-                    "latitude": float(site.latitude),
-                },
-            )
-            .mappings()
-            .first()
-        )
-        centers.append({"x": float(row["x"]), "y": float(row["y"])})
-
-    weight_value = float(
-        distance_value
-        if analysis_type == "network_time"
-        else (distance_value * 1000 if distance_unit == "kilometer" else distance_value)
-    )
-    weight_field_name = "time" if analysis_type == "network_time" else "distance"
-    result = await spatial_client.create_service_area(
-        centers=centers,
-        weights=[weight_value] * len(centers),
-        weight_field_name=weight_field_name,
-    )
-    features = []
-    for index, area in enumerate(
-        result["supermap_result"].get("serviceAreaList") or [], start=1
-    ):
-        region = area.get("serviceRegion")
-        if not region:
-            continue
-        features.append(
-            {
-                "type": "Feature",
-                "geometry": _transform_service_region_to_wgs84(db, region),
-                "properties": {"id": index},
-            }
-        )
-    return {"type": "FeatureCollection", "features": features}
-
-
-def _transform_service_region_to_wgs84(
-    db: Session, service_region: Dict[str, Any]
-) -> Dict[str, Any]:
-    points = service_region.get("points") or []
-    parts = service_region.get("parts") or []
-    coordinates = []
-    start_index = 0
-    for part_size in parts:
-        ring_points = points[start_index : start_index + part_size]
-        ring = [[point["x"], point["y"]] for point in ring_points]
-        if ring and ring[0] != ring[-1]:
-            ring.append(ring[0])
-        coordinates.append(ring)
-        start_index += part_size
-
-    row = (
-        db.execute(
-            text(
-                """
-            SELECT ST_AsGeoJSON(
-                ST_Transform(
-                    ST_SetSRID(ST_GeomFromGeoJSON(:geometry_json), 4547),
-                    4326
-                )
-            ) AS geometry_json
-            """
-            ),
-            {
-                "geometry_json": json.dumps(
-                    {"type": "Polygon", "coordinates": coordinates}, ensure_ascii=False
-                ),
-            },
-        )
-        .mappings()
-        .first()
-    )
-    return json.loads(row["geometry_json"])
 
 
 def _build_scheme_analysis_summary(
@@ -2279,8 +2121,7 @@ def _build_scheme_analysis_summary(
         "service_coverage": {
             "total_demand_points": result_data.metrics.total_demand_points
             or len(demand_points),
-            "covered_demand_points": result_data.metrics.covered_demand_points
-            or len(demand_points),
+            "covered_demand_points": result_data.metrics.covered_demand_points,
             "sampled_demand_points": result_data.metrics.sampled_demand_points
             or len(demand_points),
             "coverage_rate": result_data.metrics.coverage_rate,

@@ -4,6 +4,7 @@ export function getSitingSchemes(params) {
   return request({
     url: '/api/v1/siting/schemes',
     method: 'get',
+    timeout: 30000,
     params,
   })
 }
@@ -27,6 +28,7 @@ export function compareSitingSchemes(data) {
   return request({
     url: '/api/v1/siting/schemes/compare',
     method: 'post',
+    timeout: 30000,
     data,
   })
 }

@@ -5,19 +5,13 @@ from pydantic import BaseModel, Field
 
 class DemandHotspotRequest(BaseModel):
     method: str = Field(
-        default="kernel_density",
-        description="热点分析方法，当前默认 kernel_density",
-        examples=["kernel_density"],
+        default="point_heatmap",
+        description="需求点热力渲染模式",
+        examples=["point_heatmap"],
     )
     search_radius: Optional[float] = Field(
         default=None,
         gt=0,
-        description="SuperMap 核密度搜索半径，单位米",
+        description="热力影响半径，单位米",
         examples=[1000],
-    )
-    grid_resolution: Optional[float] = Field(
-        default=None,
-        gt=0,
-        description="SuperMap 栅格分辨率，单位米",
-        examples=[500],
     )

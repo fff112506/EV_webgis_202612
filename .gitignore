@@ -1,10 +1,35 @@
-.env
+# Python 虚拟环境
 .venv/
+venv/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# 本地环境配置及密码
+.env
+.env.*
+!.env.example
+
+# 前端依赖及构建产物
 node_modules/
 dist/
-__pycache__/
-.ruff_cache/
-*.pyc
+.vite/
+
+# 本地数据库
 *.db
-.run/
-logs/
+*.sqlite
+*.sqlite3
+
+# 日志及临时文件
+*.log
+*.tmp
+
+# 编辑器及系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+/backend/.dynamic-demand/

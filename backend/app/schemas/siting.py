@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -422,9 +422,20 @@ class SitingSchemeDetailResponse(BaseApiResponse):
 
 
 class SitingSchemeAnalysisRequest(BaseModel):
-    analysis_type: str = Field(default="buffer")
-    distance_value: float = Field(default=1500, gt=0)
-    distance_unit: str = Field(default="meter")
+    analysis_type: Literal["buffer", "network_distance", "network_time"] = "buffer"
+    distance_value: float = Field(default=1500, gt=0, allow_inf_nan=False)
+    distance_unit: Literal["meter", "kilometer", "minute"] = "meter"
+
+    @model_validator(mode="after")
+    def validate_service_unit(self) -> "SitingSchemeAnalysisRequest":
+        if self.analysis_type == "network_time":
+            # Older clients sent the default "meter" even for time thresholds.
+            if self.distance_unit == "kilometer":
+                raise ValueError("路网时间请使用 minute")
+            self.distance_unit = "minute"
+        elif self.distance_unit == "minute":
+            raise ValueError("距离分析请使用 meter 或 kilometer")
+        return self
 
 
 class SitingSchemeAnalysisData(BaseModel):

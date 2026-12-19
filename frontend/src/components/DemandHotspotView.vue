@@ -1,332 +1,243 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { initMap } from '@supermapgis/iclient-ol/mapping/InitMap.js'
-import { Tianditu } from '@supermapgis/iclient-ol/mapping/Tianditu.js'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import Feature from 'ol/Feature.js'
 import Map from 'ol/Map.js'
 import View from 'ol/View.js'
-import Point from 'ol/geom/Point.js'
-import HeatmapLayer from 'ol/layer/Heatmap.js'
-import TileLayer from 'ol/layer/Tile.js'
+import { createTiandituLayers } from '../tianditu.js'
+import { createWuhanBoundaryLayer } from '../wuhan-boundary.js'
+import { buildDemandDensity } from '../demand-density.js'
+import GeoJSON from 'ol/format/GeoJSON.js'
+import ImageLayer from 'ol/layer/Image.js'
+import ImageStatic from 'ol/source/ImageStatic.js'
 import VectorLayer from 'ol/layer/Vector.js'
 import VectorSource from 'ol/source/Vector.js'
-import { get as getProjection } from 'ol/proj.js'
 import { Circle as CircleStyle, Fill, Stroke, Style } from 'ol/style.js'
 
-import { analyzeDemandHotspot, getDemandHotspotResult } from '../api/demandHotspot'
-import { getChargingStations } from '../api/chargingStation'
-
-const query = new URLSearchParams(window.location.search)
-const TIANDITU_KEY = query.get('tdt') || import.meta.env.VITE_TIANDITU_KEY || ''
-const RASTER_MAP_SERVICE_URL =
-  'http://127.0.0.1:8090/iserver/services/map-EV_Platform-5/rest/maps/EV_hotspot_map'
-const DEFAULT_HOTSPOT_DATASET = 'demand_hotspot_result'
+import { analyzeDemandHotspot } from '../api/demandHotspot'
 
 const mapContainer = ref(null)
-const rasterMapContainer = ref(null)
-const analyzing = ref(false)
-const loadingResult = ref(false)
-const loadingStations = ref(false)
-const errorMessage = ref('')
-const demandResult = ref(null)
-const hotspotMeta = ref(null)
 const searchRadius = ref(1000)
-const gridResolution = ref(500)
-const showRasterPreview = ref(false)
+const loading = ref(false)
+const errorMessage = ref('')
+const loaded = ref(false)
+const showDemandPoints = ref(false)
+const selectedDemand = shallowRef(null)
+const features = shallowRef([])
+const statistics = ref({ count: 0, weighted_total: 0, max_weight: 0, avg_weight: 0 })
 
-const legendStops = [
-  { color: '#e6f3fb', ratio: 0 },
-  { color: '#a8d2e8', ratio: 0.2017 },
-  { color: '#fff7c7', ratio: 0.3991 },
-  { color: '#ffc273', ratio: 0.6009 },
-  { color: '#ff7043', ratio: 0.7983 },
-  { color: '#d92f34', ratio: 1 },
-]
-
-const rasterLegendItems = computed(() => {
-  const maxValue = Number(hotspotMeta.value?.max_value || 0)
-  return legendStops.map((item) => ({ ...item, value: maxValue * item.ratio }))
-})
-
-let mapInstance = null
-let rasterMapInstance = null
-let rasterMapSource = null
-let rasterMapServiceUrl = ''
-const chargingStationSource = new VectorSource()
-const heatmapSource = new VectorSource()
+const geoJson = new GeoJSON()
 const hotspotPointSource = new VectorSource()
+let mapInstance = null
 
-const chargingStationLayer = new VectorLayer({
-  source: chargingStationSource,
-  style: new Style({
-    image: new CircleStyle({
-      radius: 4,
-      fill: new Fill({ color: '#2563eb' }),
-      stroke: new Stroke({ color: '#ffffff', width: 1.2 }),
-    }),
-  }),
-})
-const heatmapLayer = new HeatmapLayer({
-  source: heatmapSource,
-  blur: 22,
-  radius: 18,
-  weight: (feature) => feature.get('weight'),
-  gradient: ['#4a78b5', '#8db6db', '#f7f4b2', '#fcae6b', '#ef3b2c'],
-})
-const hotspotPointLayer = new VectorLayer({
+const selectedProperties = computed(() => selectedDemand.value?.getProperties?.() || null)
+
+const pointStyle = new Style({ image: new CircleStyle({
+  radius: 3,
+  fill: new Fill({ color: '#255763' }),
+  stroke: new Stroke({ color: '#fff', width: 1 }),
+}) })
+const selectedPointStyle = new Style({ image: new CircleStyle({
+  radius: 6,
+  fill: new Fill({ color: '#123e4c' }),
+  stroke: new Stroke({ color: '#fff', width: 2 }),
+}) })
+
+const demandLayer = new VectorLayer({
   source: hotspotPointSource,
-  style: (feature) => {
-    const weight = Number(feature.get('weight') || 0)
-    const options = getHotspotMarkerOptions(weight)
-    return new Style({
-      image: new CircleStyle({
-        radius: options.radius,
-        fill: new Fill({ color: options.fillColor }),
-        stroke: new Stroke({ color: '#ffffff', width: options.strokeWeight }),
-      }),
-    })
-  },
+  visible: false,
+  style: feature => feature === selectedDemand.value ? selectedPointStyle : pointStyle,
 })
 
-function getHotspotMarkerOptions(weight) {
-  if (weight >= 0.95) return { radius: 8, fillColor: '#dc2626', strokeWeight: 1.6 }
-  if (weight >= 0.8) return { radius: 6, fillColor: '#f97316', strokeWeight: 1.4 }
-  return { radius: 5, fillColor: '#facc15', strokeWeight: 1.2 }
+const heatmapLayer = new ImageLayer()
+function formatNumber(value, digits = 0) {
+  return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits }).format(Number(value) || 0)
 }
 
-function formatHotspotIndex(value) {
-  return Math.round(Number(value || 0) * 1000000)
+function createHeatmapSource(points, radius) {
+  if (!points.length) return null
+  const { width, height, pixels, extent } = buildDemandDensity(points, radius)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  canvas.getContext('2d').putImageData(new ImageData(pixels, width, height), 0, 0)
+  return new ImageStatic({ url: canvas.toDataURL(), imageExtent: extent, projection: 'EPSG:4326' })
 }
 
-function formatDensityValue(value) {
-  const numericValue = Number(value || 0)
-  return numericValue === 0 ? '0' : numericValue.toFixed(6)
+function clearSelection() {
+  selectedDemand.value = null
+  hotspotPointSource.changed()
 }
 
-function formatLegendTooltip(value) {
-  return `Index: ${formatHotspotIndex(value)} | Raw density: ${formatDensityValue(value)}`
+function toggleDemandPoints() {
+  demandLayer.setVisible(showDemandPoints.value)
+  if (!showDemandPoints.value) clearSelection()
 }
 
-function initServiceMap() {
-  const projection = 'EPSG:4326'
+function selectDemand(feature) {
+  selectedDemand.value = feature
+  hotspotPointSource.changed()
+}
+
+async function loadDemand() {
+  const radius = Number(searchRadius.value)
+  if (!Number.isFinite(radius) || radius < 100 || radius > 10000) return
+  loading.value = true
+  errorMessage.value = ''
+  clearSelection()
+
+  try {
+    const response = await analyzeDemandHotspot({
+      method: 'client_heatmap',
+      search_radius: radius,
+    })
+    if (!mapInstance) return
+    const payload = response.data || response
+    const collection = payload.points || { type: 'FeatureCollection', features: [] }
+    const parsed = geoJson.readFeatures(collection, {
+      dataProjection: 'EPSG:4326',
+      featureProjection: 'EPSG:4326',
+    }).filter((feature) => {
+      const coordinates = feature.getGeometry()?.getCoordinates() || []
+      return coordinates.length >= 2 && coordinates.every(Number.isFinite)
+    })
+
+    const points = parsed.map(feature => [
+      ...feature.getGeometry().getCoordinates().slice(0, 2),
+      Number(feature.get('demand_weight')),
+    ]).filter(([, , weight]) => Number.isFinite(weight) && weight > 0)
+    heatmapLayer.setSource(createHeatmapSource(points, radius))
+    hotspotPointSource.clear(true)
+    hotspotPointSource.addFeatures(parsed.filter((feature) => Number(feature.get('demand_weight') || 0) >= 0.88))
+    features.value = parsed
+    statistics.value = payload.statistics || statistics.value
+    loaded.value = true
+    if (points.length) {
+      mapInstance.getView().fit(heatmapLayer.getSource().getImageExtent(), {
+        size: mapInstance.getSize(),
+        padding: [72, 72, 72, 72],
+        maxZoom: 12,
+        duration: 350,
+      })
+    }
+  } catch (error) {
+    errorMessage.value = error.message || '需求点加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => {
   mapInstance = new Map({
     target: mapContainer.value,
     layers: [
-      new TileLayer({
-        source: new Tianditu({ layerType: 'vec', key: TIANDITU_KEY, projection }),
-      }),
-      new TileLayer({
-        source: new Tianditu({ layerType: 'cva', key: TIANDITU_KEY, projection }),
-      }),
+      ...createTiandituLayers(),
       heatmapLayer,
-      chargingStationLayer,
-      hotspotPointLayer,
+      createWuhanBoundaryLayer('EPSG:4326'),
+      demandLayer,
     ],
-    view: new View({ center: [114.3055, 30.5928], zoom: 9, projection }),
+    view: new View({
+      projection: 'EPSG:4326',
+      center: [114.3055, 30.5928],
+      zoom: 9,
+      minZoom: 7,
+      maxZoom: 17,
+    }),
   })
-}
 
-async function initRasterPreviewMap() {
-  if (!rasterMapContainer.value) return
-  const nextServiceUrl = RASTER_MAP_SERVICE_URL
-  if (rasterMapInstance && rasterMapServiceUrl === nextServiceUrl) return
-
-  if (rasterMapInstance) {
-    rasterMapInstance.setTarget(undefined)
-    rasterMapInstance = null
-    rasterMapSource = null
-  }
-
-  const result = await initMap(nextServiceUrl, {
-    mapOptions: { target: rasterMapContainer.value },
-    sourceOptions: { cacheEnabled: false },
-    viewOptions: { maxZoom: 18, minZoom: 0 },
-  })
-  rasterMapInstance = result.map
-  rasterMapSource = result.layers?.[0]?.getSource?.() || null
-  rasterMapServiceUrl = nextServiceUrl
-}
-
-function fitRasterPreviewToBounds(bounds) {
-  if (!rasterMapInstance || !bounds) return
-  const extent = [
-    Number(bounds.left),
-    Number(bounds.bottom),
-    Number(bounds.right),
-    Number(bounds.top),
-  ]
-  if (extent.some((value) => !Number.isFinite(value))) return
-
-  const view = rasterMapInstance.getView()
-  const projectionCode = view.getProjection()?.getCode?.() || getProjection('EPSG:4547')?.getCode?.()
-  view.fit(extent, {
-    size: rasterMapInstance.getSize(),
-    padding: [18, 18, 18, 18],
-    nearest: false,
-    duration: 0,
-  })
-  if (projectionCode) view.setProjection?.(getProjection(projectionCode))
-}
-
-async function loadChargingStations() {
-  loadingStations.value = true
-  try {
-    const response = await getChargingStations()
-    const stations = Array.isArray(response.data) ? response.data : []
-    chargingStationSource.clear()
-    chargingStationSource.addFeatures(stations.map((station) => new Feature({
-      geometry: new Point([station.longitude, station.latitude]),
-    })))
-  } catch (error) {
-    errorMessage.value = error.message || 'Failed to load charging stations.'
-  } finally {
-    loadingStations.value = false
-  }
-}
-
-async function loadHotspotResult(datasetName) {
-  loadingResult.value = true
-  try {
-    const response = await getDemandHotspotResult({ dataset_name: datasetName })
-    hotspotMeta.value = response.data || null
-  } catch (error) {
-    errorMessage.value = error.message || 'Failed to load hotspot result.'
-  } finally {
-    loadingResult.value = false
-  }
-}
-
-function renderHotspotPoints() {
-  const points = demandResult.value?.points?.features || []
-  const maxScore = Number(demandResult.value?.statistics?.max_score || 1)
-  heatmapSource.clear()
-  hotspotPointSource.clear()
-
-  points.forEach((item) => {
-    const coordinates = item.geometry?.coordinates || []
-    if (coordinates.length < 2) return
-    const demandScore = Number(item.properties?.demand_score || 0)
-    const weight = Math.max(0, Math.min(1, demandScore / maxScore))
-    if (weight >= 0.08) {
-      heatmapSource.addFeature(new Feature({ geometry: new Point(coordinates), weight }))
-    }
-    if (weight >= 0.88) {
-      hotspotPointSource.addFeature(new Feature({ geometry: new Point(coordinates), weight }))
-    }
-  })
-}
-
-async function showRasterResult() {
-  showRasterPreview.value = true
-  await nextTick()
-  await initRasterPreviewMap()
-  rasterMapInstance?.updateSize()
-  fitRasterPreviewToBounds(hotspotMeta.value?.bounds)
-  rasterMapSource?.refresh()
-}
-
-async function runAnalysis() {
-  analyzing.value = true
-  errorMessage.value = ''
-  try {
-    const response = await analyzeDemandHotspot({
-      method: 'kernel_density',
-      search_radius: Number(searchRadius.value),
-      grid_resolution: Number(gridResolution.value),
+  mapInstance.on('singleclick', (event) => {
+    const feature = mapInstance.forEachFeatureAtPixel(event.pixel, (item) => item, {
+      layerFilter: (layer) => layer === demandLayer,
+      hitTolerance: 6,
     })
-    demandResult.value = response.data || null
-    const datasetName = demandResult.value?.hotspot_result?.supermap_result?.dataset?.split('@')[0]
-    if (datasetName) await loadHotspotResult(datasetName)
-    renderHotspotPoints()
-    await showRasterResult()
-  } catch (error) {
-    errorMessage.value = error.message || 'Demand hotspot analysis failed.'
-  } finally {
-    analyzing.value = false
-  }
-}
-
-onMounted(async () => {
-  await nextTick()
-  initServiceMap()
-  await Promise.all([loadChargingStations(), loadHotspotResult(DEFAULT_HOTSPOT_DATASET)])
-  await showRasterResult()
+    if (feature) selectDemand(feature)
+    else clearSelection()
+  })
+  mapInstance.on('pointermove', (event) => {
+    if (event.dragging) return
+    mapContainer.value.style.cursor = mapInstance.hasFeatureAtPixel(event.pixel, {
+      layerFilter: (layer) => layer === demandLayer,
+      hitTolerance: 6,
+    }) ? 'pointer' : ''
+  })
+  loadDemand()
 })
 
 onBeforeUnmount(() => {
   mapInstance?.setTarget(undefined)
   mapInstance = null
-  if (rasterMapInstance) {
-    rasterMapInstance.setTarget(undefined)
-    rasterMapInstance = null
-  }
-  rasterMapSource = null
-  rasterMapServiceUrl = ''
 })
 </script>
 
 <template>
-  <main class="map-page">
-    <section class="control-panel">
-      <h1>城市充电需求热力分析</h1>
-      <p class="panel-tip">充电需求点、现有充电站与 SuperMap 核密度栅格综合展示。</p>
-
-      <div v-if="errorMessage" class="state-block error-text">{{ errorMessage }}</div>
-
-      <div class="form-block">
-        <label class="field-label" for="search-radius">搜索半径（米）</label>
-        <input id="search-radius" v-model.number="searchRadius" class="field-input" type="number" min="100" step="100" :disabled="analyzing" />
+  <main class="map-page demand-map-page">
+    <aside class="control-panel demand-side-panel">
+      <div class="demand-title-row">
+        <div>
+          <span class="demand-kicker">DEMAND / POI INTELLIGENCE</span>
+          <h1>需求热力分布</h1>
+        </div>
+        <span class="data-source-mark">PG</span>
       </div>
+      <p class="panel-tip">基于 charging_demand POI 点位渲染需求密度。</p>
 
-      <div class="form-block">
-        <label class="field-label" for="grid-resolution">栅格分辨率（米）</label>
-        <input id="grid-resolution" v-model.number="gridResolution" class="field-input" type="number" min="100" step="100" :disabled="analyzing" />
+      <form class="demand-parameter-form" @submit.prevent="loadDemand">
+        <label class="field-label" for="demand-search-radius">热力半径（米）</label>
+        <div class="demand-input-row">
+          <input
+            id="demand-search-radius"
+            v-model.number="searchRadius"
+            class="field-input"
+            type="number"
+            min="100"
+            max="10000"
+            step="100"
+            :disabled="loading"
+          />
+          <button class="action-button" type="submit" :disabled="loading" :aria-label="loading ? '正在分析' : '更新热力图'">
+            {{ loading ? '…' : '更新' }}
+          </button>
+        </div>
+      </form>
+
+      <p v-if="errorMessage" class="state-block error-text" role="alert">{{ errorMessage }}</p>
+      <p v-else-if="loading" class="demand-state" role="status">正在读取 demand 点并更新热力图…</p>
+      <p v-else-if="loaded && !features.length" class="demand-state">没有可用的坐标点。</p>
+
+      <section class="demand-stats" aria-label="需求点统计">
+        <div class="demand-stat-row"><span>需求点</span><strong>{{ formatNumber(statistics.count) }}</strong></div>
+        <div class="demand-stat-row"><span>加权需求</span><strong>{{ formatNumber(statistics.weighted_total, 1) }}</strong></div>
+        <div class="demand-stat-row"><span>平均权重</span><strong>{{ formatNumber(statistics.avg_weight, 2) }}</strong></div>
+      </section>
+
+      <section v-if="selectedDemand" class="demand-selected" aria-live="polite">
+        <div class="demand-section-heading">
+          <h2>需求点详情</h2>
+          <button type="button" class="icon-close" title="关闭详情" aria-label="关闭详情" @click="clearSelection">×</button>
+        </div>
+        <dl>
+          <div><dt>关键词</dt><dd>{{ selectedProperties.keyword || '未分类' }}</dd></div>
+          <div><dt>POI 类型</dt><dd>{{ selectedProperties.poi_type || '未分类' }}</dd></div>
+          <div><dt>所属区</dt><dd>{{ selectedProperties.district || '未标注' }}</dd></div>
+          <div><dt>需求权重</dt><dd>{{ formatNumber(selectedProperties.demand_weight, 1) }}</dd></div>
+        </dl>
+      </section>
+
+      <div class="demand-map-legend" aria-label="热力图图例">
+        <span><i class="legend-cool"></i>低密度</span>
+        <span><i class="legend-warm"></i>中密度</span>
+        <span><i class="legend-hot"></i>高密度</span>
       </div>
+      <label class="demand-point-toggle">
+        <input v-model="showDemandPoints" type="checkbox" @change="toggleDemandPoints">
+        显示高权重 POI
+      </label>
+      <p class="demand-footnote">颜色表示全市范围内的相对加权密度。POI 按类别赋权，停车场类权重最高。</p>
+    </aside>
 
-      <button class="action-button" type="button" :disabled="analyzing || loadingResult || loadingStations" @click="runAnalysis">
-        {{ analyzing ? '正在分析...' : '重新执行热点分析' }}
-      </button>
-
-      <section v-if="demandResult" class="summary-panel">
-        <h2>需求统计</h2>
-        <p>需求点数：{{ demandResult.statistics.count }}</p>
-        <p>最高需求得分：{{ demandResult.statistics.max_score }}</p>
-        <p>平均需求得分：{{ demandResult.statistics.avg_score }}</p>
-        <p>显示方式：热力面与热点核心</p>
-      </section>
-
-      <section v-if="hotspotMeta" class="summary-panel">
-        <h2>热点栅格结果</h2>
-        <p>数据集：{{ hotspotMeta.dataset_name }}@PostGIS_EV</p>
-        <p>类型：{{ hotspotMeta.dataset_type }}</p>
-        <p>栅格尺寸：{{ hotspotMeta.width }} x {{ hotspotMeta.height }}</p>
-        <p>最小值：{{ hotspotMeta.min_value }}</p>
-        <p>最大值：{{ hotspotMeta.max_value }}</p>
-      </section>
-    </section>
-
-    <section class="map-panel">
-      <section v-if="showRasterPreview" class="preview-card">
-        <header class="preview-card-header">
-          <h2>SuperMap 热点栅格</h2>
-          <p>EV_hotspot_map 当前发布结果</p>
-        </header>
-        <div ref="rasterMapContainer" class="preview-map-container"></div>
-        <footer class="preview-legend">
-          <div class="legend-title">
-            充电需求热点指数
-            <span class="legend-unit">最大值 x10^6：{{ formatHotspotIndex(hotspotMeta?.max_value) }}</span>
-          </div>
-          <div class="legend-ramp segmented-ramp">
-            <span v-for="item in rasterLegendItems" :key="item.ratio" class="legend-stop" :style="{ left: `${item.ratio * 100}%`, backgroundColor: item.color }" :title="formatLegendTooltip(item.value)"></span>
-          </div>
-          <div class="legend-labels">
-            <span>0</span><span>悬停色标查看原始密度</span><span>{{ formatHotspotIndex(hotspotMeta?.max_value) }}</span>
-          </div>
-        </footer>
-      </section>
-
-      <div ref="mapContainer" class="map-container"></div>
+    <section class="map-panel demand-map-panel" aria-label="需求热力地图">
+      <div ref="mapContainer" class="map-container demand-map-container"></div>
+      <div class="demand-map-label">武汉市<span>POI 需求点 · 热力密度</span></div>
+      <div v-if="loading && !loaded" class="demand-map-loading">正在加载需求点…</div>
     </section>
   </main>
 </template>

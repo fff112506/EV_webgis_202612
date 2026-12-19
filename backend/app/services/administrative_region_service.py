@@ -13,10 +13,10 @@ def get_administrative_regions(db: Session) -> list[dict]:
     sql = text(
         """
         SELECT
-            smid AS id,
+            id,
             code,
             name
-        FROM public."cWH_administration"
+        FROM public.wh_district
         WHERE fclass = :fclass
         ORDER BY name;
         """

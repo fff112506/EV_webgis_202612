@@ -2,13 +2,10 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <title>城市充电桩三维智能选址平台</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <link href="./SuperMap3D/Widgets/widgets.css" rel="stylesheet">
-    <script src="./SuperMap3D/SuperMap3D.js"></script>
-    <script>window.Cesium = window.SuperMap3D;</script>
-    <link rel="stylesheet" href="/style.css?v=20260810-scheme-guide">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>城市充电基础设施决策平台</title>
+    <link rel="stylesheet" href="/workspace-theme.css">
+    <link rel="stylesheet" href="/style.css?v=station-map-2">
 </head>
 <body>
     <svg class="nav-icon-defs" aria-hidden="true" focusable="false">
@@ -66,12 +63,11 @@
             <div class="dropdown">
                 <button class="menu-btn dropbtn" onclick="toggleDropdown('dropdown-data')">
                     <svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-database"></use></svg>
-                    <span class="menu-label">时空数据管理与多维可视</span><span class="menu-caret" aria-hidden="true">▼</span>
+                    <span class="menu-label">充电数据管理</span><span class="menu-caret" aria-hidden="true">▼</span>
                 </button>
                 <div id="dropdown-data" class="dropdown-content">
                     <a href="#" onclick="openDataInputModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-upload"></use></svg><span>数据输入管理</span></a>
                     <a id="data-storage-menu" href="#" onclick="openStorageModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-database"></use></svg><span>数据存储管理</span></a>
-                    <a href="#" onclick="switchTo3D(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-home"></use></svg><span>返回首页</span></a>
                 </div>
             </div>
             <div class="dropdown">
@@ -80,28 +76,85 @@
                     <span class="menu-label">充电服务时空智能感知分析</span><span class="menu-caret" aria-hidden="true">▼</span>
                 </button>
                 <div id="dropdown-sense" class="dropdown-content">
-                    <a href="#" onclick="openChargingModule('hotspot'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>需求热力分布</span></a>
-                    <a href="#" onclick="openSpatiotemporalModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>时空演化推演</span></a>
-                    <a href="#" onclick="openChargingModule('coverage'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>服务圈与盲区</span></a>
-                    <a href="#" onclick="openOperationsModule(); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-activity"></use></svg><span>充电桩运营态势分析</span></a>
+                    <a href="#" onclick="openChargingModule('hotspot'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>充电需求分析</span></a>
+                    <a href="#" onclick="openChargingModule('supply'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-clock"></use></svg><span>充电设施供给分析</span></a>
+                    <a href="#" onclick="openChargingModule('coverage'); return false;"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-scan"></use></svg><span>充电设施空间可达性分析</span></a>
                 </div>
             </div>
-            <button class="menu-btn" onclick="openSelectionSidebar()"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-pin"></use></svg><span class="menu-label">新建选址方案</span></button>
-            <button class="menu-btn" onclick="openChargingModule('scheme-comparison')"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-layers"></use></svg><span class="menu-label">智能选址方案多维分析</span></button>
+            <div class="dropdown">
+                <button id="supply-demand-menu" class="menu-btn dropbtn" type="button" aria-controls="dropdown-supply-demand" onclick="toggleDropdown('dropdown-supply-demand')">
+                    <svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg>
+                    <span class="menu-label">充电供需平衡</span><span class="menu-caret" aria-hidden="true">▼</span>
+                </button>
+                <div id="dropdown-supply-demand" class="dropdown-content">
+                    <a href="/analysis/?view=supply-demand" data-supply-view="supply-demand" onclick="return openSupplyDemandView(event)"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-chart"></use></svg><span>城市充电供需平衡概览</span></a>
+                    <a href="/analysis/?view=community" data-supply-view="community" onclick="return openSupplyDemandView(event)"><svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-home"></use></svg><span>小区供需专题</span></a>
+                </div>
+            </div>
+            <div class="dropdown">
+                <button class="menu-btn dropbtn" onclick="toggleDropdown('dropdown-planning')">
+                    <svg class="nav-icon" aria-hidden="true"><use href="#nav-icon-pin"></use></svg>
+                    <span class="menu-label">智能选址与方案对比</span><span class="menu-caret">▼</span>
+                </button>
+                <div id="dropdown-planning" class="dropdown-content">
+                    <a href="#" onclick="openSelectionSidebar(); return false;">充电设施选址</a>
+                    <a href="#" onclick="openChargingModule('scheme-comparison'); return false;">选址方案对比</a>
+                    <a href="#" onclick="openChargingModule('simulation'); return false;">实施后需求模拟</a>
+                </div>
+            </div>
         </div>
         <div class="user-info">👤 规划管理员</div>
     </header>
 
-    <div id="cesiumContainer"></div>
-    <div id="map2d"></div>
+    <section id="home-map" aria-label="武汉市概览">
+        <div id="home-map-view" tabindex="0" aria-label="武汉三维地图。用方向键旋转，按加号或减号缩放。">
+            <canvas id="home-map-canvas" aria-hidden="true"></canvas>
+            <canvas id="home-map-road-trails" aria-hidden="true" hidden></canvas>
+            <div id="home-map-districts" aria-hidden="true"></div>
+            <div id="home-map-station-markers" role="group" aria-label="充电站点标记"></div>
+        </div>
+        <p id="home-map-status" role="status">正在加载武汉三维地图…</p>
+        <aside id="home-map-controls" aria-labelledby="home-map-title" hidden>
+            <h2 id="home-map-title">武汉三维地图</h2>
+            <p>拖动旋转，滚轮缩放。点击充电站模型查看站名。</p>
+            <label><input id="home-map-boundary" type="checkbox" checked> 市域轮廓</label>
+            <label><input id="home-map-water" type="checkbox" checked> 主要水系</label>
+            <label><input id="home-map-roads" type="checkbox" checked disabled> 骨干道路流光</label>
+            <label><input id="home-map-stations" type="checkbox" checked disabled> 三维充电站点（POI）</label>
+            <button id="home-map-reset" type="button">恢复三维视角</button>
+        </aside>
+    </section>
+    <div id="map2d" tabindex="0" aria-label="武汉二维地图"></div>
+
+    <aside id="home-overview" class="home-overview" aria-labelledby="home-station-share-title">
+        <h2 id="home-station-share-title">充电站点分布</h2>
+        <p id="home-station-share-context">各区占全市站点的比例</p>
+        <div id="home-station-donut" class="home-station-donut" role="img" aria-label="充电站点占比环形图">
+            <div><strong id="home-station-donut-value">—</strong><span id="home-station-donut-unit">全市站点</span></div>
+        </div>
+        <p id="home-map-stations-status" role="status" hidden></p>
+        <div id="home-map-station-name" role="status" hidden></div>
+        <div id="home-map-district-stats" class="home-map-district-table" hidden>
+            <table aria-label="各区充电站点数量及占全市比例">
+                <thead><tr><th scope="col">区划</th><th scope="col">站点数</th><th scope="col">占比</th></tr></thead>
+                <tbody id="home-map-district-rows"></tbody>
+            </table>
+            <p class="home-map-stats-note">按站点 POI 统计。点击区名筛选地图。</p>
+        </div>
+    </aside>
 
     <section id="charging-module" class="charging-module" aria-hidden="true">
         <header class="charging-module-bar">
             <div>
-                <strong id="charging-module-title">城市充电需求热力分析</strong>
-                <span id="charging-module-status" class="charging-module-status">正在连接分析服务...</span>
+                <strong id="charging-module-title">充电需求分析</strong>
+                <button hidden id="back-operations" class="storage-view-btn" onclick="openOperationsModule()">返回运营效能</button>
+                <span id="demand-switch"  hidden>
+                    <button onclick="openChargingModule('orders')">每日订单分布</button>
+                    <button onclick="openChargingModule('hotspot')">充电需求分析</button>
+                </span>
+                <span id="charging-module-status"  class="charging-module-status">正在连接分析服务...</span>
             </div>
-            <button class="charging-module-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+            <button class="charging-module-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
         </header>
         <iframe
             id="charging-module-frame"
@@ -115,10 +168,10 @@
         <header class="temporal-header">
             <div class="temporal-heading">
                 <span class="temporal-kicker">CHARGING DEMAND / 31 MONTHS</span>
-                <h1>时空演化推演</h1>
+                <h1>充电桩运营时间趋势</h1>
                 <span id="temporal-data-status" class="temporal-data-status">正在读取聚合数据...</span>
             </div>
-            <button class="temporal-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+            <button class="temporal-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
         </header>
         <div class="temporal-layout">
             <aside class="temporal-sidebar">
@@ -252,10 +305,11 @@
         <header class="operations-header">
             <div class="operations-heading">
                 <span class="operations-kicker">OPERATIONS / ORDER INTELLIGENCE</span>
-                <h1>充电桩运营态势分析</h1>
+                <h1>充电桩运营空间与效能</h1>
                 <span id="operations-data-status" class="operations-data-status">正在读取订单数据...</span>
             </div>
             <div class="operations-controls">
+                <button type="button" class="storage-view-btn" onclick="openChargingModule('station-map')">站点订单地图</button>
                 <label>时间跨度
                     <select id="operations-period" class="operations-select">
                         <option value="all">全周期</option>
@@ -269,7 +323,7 @@
                         <option value="">读取站点...</option>
                     </select>
                 </label>
-                <button class="operations-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+                <button class="operations-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
             </div>
         </header>
         <div class="operations-content">
@@ -334,9 +388,9 @@
             <div>
                 <span class="data-input-eyebrow">CHARGING ASSET ENTRY</span>
                 <h1>充电设施数据输入管理</h1>
-                <span id="data-input-status" class="data-input-status">录入充电站及充电桩基础信息</span>
+                <span id="data-input-status" role="status" class="data-input-status">录入充电站及充电桩基础信息</span>
             </div>
-            <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">&times;</button>
+            <button class="data-input-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()" style="width:auto;padding:0 12px;font-size:14px">返回首页</button>
         </header>
         <div class="data-input-layout">
             <aside class="data-input-form-panel">
@@ -345,6 +399,7 @@
                         <span class="data-input-eyebrow">STATION FORM</span>
                         <h2 id="data-input-form-title">新增充电站</h2>
                     </div>
+                    <button id="station-panel-toggle" aria-controls="station-map-panel station-list-panel" class="data-input-secondary-btn" type="button">站点名录</button>
                     <button id="data-input-reset" class="data-input-secondary-btn" type="button">清空</button>
                 </div>
                 <div class="data-input-import">
@@ -369,6 +424,7 @@
                         <label class="data-input-wide">详细地址<span>*</span><input id="input-address" required maxlength="240" placeholder="街道、门牌号或停车场位置"></label>
                         <label>经度<span>*</span><input id="input-longitude" type="number" required min="113" max="116" step="0.000001" placeholder="114.305500"></label>
                         <label>纬度<span>*</span><input id="input-latitude" type="number" required min="29" max="32" step="0.000001" placeholder="30.592800"></label>
+                        <div id="station-validation" class="data-input-wide" role="status" hidden></div>
                         <label>站点类型
                             <select id="input-station-type"><option>公共充电站</option><option>专用充电站</option><option>换电站</option><option>其他</option></select>
                         </label>
@@ -387,14 +443,32 @@
                     </div>
                 </form>
             </aside>
-            <section class="data-input-list-panel">
+            <section id="station-map-panel" aria-label="设施定位">
+                <div class="station-map-tools">
+                    <div><span class="data-input-eyebrow">WGS84 · 武汉市</span><h2>设施定位</h2></div>
+                    <button type="button" id="station-locate" class="data-input-secondary-btn" disabled>定位当前</button>
+                    <button type="button" id="station-overview" class="data-input-secondary-btn">全市范围</button>
+                    <button type="button" id="station-pick" class="data-input-primary-btn" aria-pressed="false">开启选点</button>
+                </div>
+                <div class="station-map-body">
+                    <div id="station-map" tabindex="0" aria-label="武汉市设施地图"></div>
+                    <div id="station-map-warning" role="status" hidden>部分底图加载失败，请核对地图服务</div>
+                    <div id="station-map-info" role="status" hidden></div>
+                </div>
+                <div class="station-map-footer">
+                    <div id="station-pick-hint" role="status"></div>
+                    <div class="station-legend"><span>站点库 · 只读</span><span>已录入</span><span>当前坐标</span></div>
+                </div>
+            </section>
+            <section id="station-list-panel" class="data-input-list-panel" hidden>
                 <div class="data-input-section-heading">
                     <div>
-                        <span class="data-input-eyebrow">SAVED STATIONS</span>
-                        <h2>已录入充电站</h2>
+                        <span class="data-input-eyebrow">STATION DIRECTORY</span>
+                        <h2>充电站名录</h2>
                     </div>
                     <div class="data-input-list-actions">
-                        <strong id="data-input-count">0</strong>
+                        <input type="search" id="station-filter" aria-label="检索站点或行政区" placeholder="站名、编号或行政区">
+                        <strong id="data-input-count">…</strong>
                         <button id="data-input-refresh" class="data-input-icon-btn data-input-icon-btn-light" type="button" title="刷新列表" aria-label="刷新列表">&#8635;</button>
                     </div>
                 </div>
@@ -403,7 +477,7 @@
                         <thead><tr><th>站点</th><th>行政区</th><th>状态</th><th>充电桩</th><th>总功率</th><th>更新时间</th><th>操作</th></tr></thead>
                         <tbody id="data-input-table-body"></tbody>
                     </table>
-                    <div id="data-input-empty" class="data-input-empty">暂无录入数据</div>
+                    <div id="data-input-empty" class="data-input-empty" hidden>暂无站点记录</div>
                 </div>
             </section>
         </div>
@@ -418,7 +492,7 @@
             </div>
             <div class="storage-header-actions">
                 <button id="storage-refresh" class="storage-icon-btn" type="button" title="刷新报告" aria-label="刷新报告">&#8635;</button>
-                <button class="storage-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">&times;</button>
+                <button class="storage-icon-btn" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()" style="width:auto;padding:0 12px;font-size:14px">返回首页</button>
             </div>
         </header>
         <div class="storage-layout">
@@ -458,7 +532,7 @@
                             <h2 id="storage-detail-title">选址方案报告</h2>
                             <p id="storage-detail-meta"></p>
                         </div>
-                        <button id="storage-restore-btn" class="storage-primary-btn" type="button">在三维地图中恢复</button>
+                        <button id="storage-restore-btn" class="storage-primary-btn" type="button">在地图中恢复</button>
                     </div>
                     <section class="storage-parameter-section">
                         <h3>方案参数</h3>
@@ -493,12 +567,11 @@
     <aside id="selection-sidebar" class="selection-sidebar" aria-hidden="true">
         <div class="selection-sidebar-header">
             <div>
-                <span class="selection-eyebrow">NEW SITING SCHEME</span>
-                <h2>新建选址方案</h2>
+                <h2>充电设施选址</h2>
             </div>
             <div class="scheme-guide-header-actions">
                 <button id="scheme-guide-reset" class="selection-sidebar-close scheme-guide-reset" type="button" title="重新开始" aria-label="重新开始">&#8635;</button>
-                <button class="selection-sidebar-close" type="button" title="返回首页" aria-label="返回首页" onclick="switchTo3D()">×</button>
+                <button class="selection-sidebar-close" type="button" title="返回首页" aria-label="返回首页" onclick="showHome()">×</button>
             </div>
         </div>
         <nav class="scheme-guide-progress" aria-label="新建方案步骤">
@@ -512,10 +585,10 @@
             <section class="scheme-guide-panel" data-guide-panel="1">
                 <span class="scheme-guide-kicker">STEP 01 / SCHEME</span>
                 <h3>方案基本信息</h3>
-                <p class="scheme-guide-intro">建立本次规划任务，后续参数和结果将随方案保存。</p>
+                <p class="scheme-guide-intro">结合估算需求和规划参数，筛选值得进一步核查的点位。</p>
                 <div class="scheme-guide-field">
                     <label for="scheme_name">方案名称</label>
-                    <input id="scheme_name" type="text" value="武汉市充电设施选址方案" maxlength="60">
+                    <input id="scheme_name" type="text" value="武汉市充电设施优化方案" maxlength="60">
                 </div>
                 <div class="scheme-guide-field-grid">
                     <div class="scheme-guide-field">
@@ -544,7 +617,7 @@
                 <h3>数据准备</h3>
                 <p class="scheme-guide-intro">确认当前数据底座，必要时进入数据管理补充或核对记录。</p>
                 <div class="scheme-guide-status-list">
-                    <div><span>空间候选数据</span><strong>POI 数据已接入</strong></div>
+                    <div><span>空间候选数据</span><strong>需求 POI 按需加载</strong></div>
                     <div><span>运营分析数据</span><strong>站点与订单数据已接入</strong></div>
                     <div><span>方案存储</span><strong>历史报告库可用</strong></div>
                 </div>
@@ -559,10 +632,10 @@
                 <h3>需求与缺口研判</h3>
                 <p class="scheme-guide-intro">按需查看已有分析，访问状态会保留在当前方案草稿中。</p>
                 <div class="scheme-guide-action-list scheme-guide-analysis-list">
-                    <button type="button" data-guide-analysis="hotspot"><span><b>需求热力分布</b><small>识别充电需求集中区域</small></span><em>查看</em></button>
-                    <button type="button" data-guide-analysis="temporal"><span><b>时空演化推演</b><small>判断需求变化趋势与峰值</small></span><em>查看</em></button>
-                    <button type="button" data-guide-analysis="coverage"><span><b>服务圈与盲区</b><small>定位现有服务覆盖缺口</small></span><em>查看</em></button>
-                    <button type="button" data-guide-analysis="operations"><span><b>运营态势分析</b><small>核查存量设施运行状态</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="hotspot"><span><b>充电需求分析</b><small>识别充电需求集中区域</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="temporal"><span><b>充电桩运营时间趋势</b><small>判断需求变化趋势与峰值</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="coverage"><span><b>充电设施空间可达性分析</b><small>定位现有服务覆盖缺口</small></span><em>查看</em></button>
+                    <button type="button" data-guide-analysis="operations"><span><b>充电桩运营空间与效能</b><small>核查存量设施运行状态</small></span><em>查看</em></button>
                 </div>
                 <div class="scheme-guide-field scheme-guide-analysis-note">
                     <label for="scheme_analysis_note">研判结论</label>
@@ -576,13 +649,18 @@
                 <div class="selection-section scheme-guide-config-section">
                 <h3>候选点生成方式</h3>
             <select id="candidate_mode" class="custom-select" style="margin-bottom: 15px;">
-                <option value="poi">1. 基于现有 POI 智能筛选 (推荐)</option>
-                <option value="grid">2. 均匀网格插值生成</option>
-                <option value="manual">3. 二维地图人工打点</option>
-                <option value="upload">4. CSV 坐标批量上传</option>
+                <option value="poi">多类型设施候选点（推荐）</option>
+                <option value="grid">均匀网格插值生成</option>
+                <option value="manual">二维地图人工打点</option>
+                <option value="upload">CSV 坐标批量上传</option>
             </select>
 
-            <div id="panel-poi" class="mode-tip">👉 候选区域默认为整个武汉市，系统将基于现有 POI 智能筛选。</div>
+            <div id="panel-poi" class="mode-tip">
+                <p>从武汉市设施数据自动生成候选点。优先采用公共停车场，混合模式补充商业、办公及公共设施。所有点位均需核查建设条件。</p>
+                <label><input id="poi_include_facilities" type="checkbox" checked> 纳入商超、办公及公共设施参考点</label>
+                <button id="preview-poi-candidates" class="submit-btn" type="button">生成并预览候选点</button>
+                <p id="poi-candidate-status" role="status"></p>
+            </div>
             <div id="panel-grid" class="mode-tip" style="display:none;">👉 候选区域默认为整个武汉市，系统将自动划分 500m 网格进行评估。</div>
             <div id="panel-manual" class="mode-tip" style="display:none;">
                 👉 提示：请直接在左侧地图上点击打点。<br>
@@ -627,7 +705,7 @@
                     <label><input type="checkbox" value="sa"> SA 模拟退火智能搜索</label>
                 </div>
             </div>
-            <button id="calcBtn" class="submit-btn" style="background:#E53935; margin-top:5px;">启动推演计算</button>
+            <button id="calcBtn" class="submit-btn" style="background:#E53935; margin-top:5px;">开始推演</button>
                 </div>
             </section>
         </div>
@@ -644,8 +722,7 @@
     <aside id="result-map-tools" class="result-map-tools" hidden>
         <header class="result-map-tools-header">
             <div>
-                <span class="result-map-eyebrow">SITING RESULTS</span>
-                <h2>选址结果图层</h2>
+                <h2>推演结果图层</h2>
             </div>
             <strong id="result-map-count">0</strong>
         </header>
@@ -656,24 +733,25 @@
         <div class="result-map-actions">
             <button id="result-consensus-toggle" type="button" aria-pressed="false">共识点</button>
             <button id="result-candidates-toggle" type="button" aria-pressed="true">候选点</button>
-            <button id="result-service-toggle" type="button" aria-pressed="true">服务圈</button>
+            <button id="result-service-toggle" type="button" aria-pressed="true">POI 覆盖圈</button>
         </div>
         <div class="result-map-legend">
             <span><i class="legend-candidate"></i>候选点</span>
-            <span><i class="legend-recommended">1</i>推荐点</span>
+            <span><i class="legend-recommended">1</i>建议核查点</span>
             <span><i class="legend-consensus">2</i>共识点</span>
+            <span><i class="legend-poi-coverage"></i>POI 覆盖范围</span>
         </div>
         <section id="result-site-detail" class="result-site-detail" hidden>
             <div class="result-site-detail-heading">
                 <div>
-                    <span id="result-site-kicker">RECOMMENDED SITE</span>
-                    <h3 id="result-site-title">推荐点详情</h3>
+                    <span id="result-site-kicker">建议核查点</span>
+                    <h3 id="result-site-title">点位详情</h3>
                 </div>
                 <button id="result-site-detail-close" type="button" title="关闭详情" aria-label="关闭详情">×</button>
             </div>
             <dl class="result-site-metrics">
                 <div><dt>综合得分</dt><dd id="result-site-score">--</dd></div>
-                <div><dt>需求权重</dt><dd id="result-site-weight">--</dd></div>
+                <div><dt>估算需求权重</dt><dd id="result-site-weight">--</dd></div>
                 <div><dt>服务半径</dt><dd id="result-site-radius">--</dd></div>
                 <div><dt>覆盖 POI</dt><dd id="result-site-poi-total">--</dd></div>
             </dl>
@@ -695,14 +773,7 @@
                 <button id="exportCsvBtn" class="submit-btn" style="width:120px; background:#1E88E5;">导出报表</button>
             </div>
             <p id="result-summary" style="color:#ccc; font-size:13px; margin-bottom:10px;">暂无计算结果，请先进行推演。</p>
-            <div style="background: rgba(0,0,0,0.3); padding: 10px; border-radius: 4px; margin-bottom: 15px; font-size: 12px; color: #eee; display: flex; flex-wrap: wrap; gap: 12px;">
-                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#E53935; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>动态博弈 (红)</span>
-                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#1E88E5; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>K-Means (蓝)</span>
-                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#43A047; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>P-Median (绿)</span>
-                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#FFB300; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>MCLP (橙)</span>
-                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#8E24AA; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>K-Center (紫)</span>
-                <span style="display:flex; align-items:center;"><span style="display:inline-block; width:12px; height:12px; background:#00ACC1; border-radius:50%; margin-right:5px; border:1px solid #fff;"></span>SA模拟退火 (青)</span>
-            </div>
+            <div id="report-algorithm-legend" class="result-map-legend"></div>
             <table class="dark-table">
                 <!-- 新增：纬度，经度 -->
                 <thead><tr><th>推荐算法</th><th>区域类型</th><th>需求权重</th><th>综合得分</th><th>纬度</th><th>经度</th></tr></thead>
@@ -711,7 +782,8 @@
         </div>
     </div>
 
-    <script src="/app.js?v=20260811-analysis-recovery"></script>
+    <script type="module" src="/src/portal.js"></script>
+    <script type="module" src="/src/home-map.js"></script>
     
 <!-- Coze 智能体显示位置 -->
 <button

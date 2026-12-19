@@ -53,7 +53,7 @@ def _weighted_score(
     )
 
 
-def _policy_evaluation(item: Dict[str, Any]) -> Dict[str, Any]:
+def evaluate_scheme_policy(item: Dict[str, Any]) -> Dict[str, Any]:
     metrics = item.get("metrics", {})
     site_number = int(metrics.get("recommended_site_count") or 0)
     demand_count = int(metrics.get("total_demand_points") or 0)
@@ -232,7 +232,7 @@ def _recommendation(
 
 def evaluate_schemes(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Return policy scores, TOPSIS scores, final scores, and recommendation."""
-    evaluations = [_policy_evaluation(item) for item in items]
+    evaluations = [evaluate_scheme_policy(item) for item in items]
     comparison_scores = _topsis_scores(evaluations)
     for evaluation, comparison_score in zip(evaluations, comparison_scores):
         policy_score = evaluation.get("policy_score")
